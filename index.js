@@ -251,12 +251,15 @@ export async function apply(ctx) {
   const heldMaxTries = Number(deps.heldMaxTries) > 0
     ? Number(deps.heldMaxTries)
     : HELD_MAX_TRIES;
+  // 排队中的新回合最长让位几次。15 秒一次，三次 ≫ 落字等待（默认 15 秒），
+  // 但总有上限：等再久也得自己出声，不能因为对方一直排着队就永远不会弹。
+  const HELD_YIELD_MAX_TRIES = 3;
 
   function holdStaleToast({ sessionId, payload, reason, kind, turnSeq }) {
     const previous = heldToasts.get(sessionId);
     if (previous?.timer) clearTimeout(previous.timer);
     if (previous) dbg(`暂缓的通知被后一条接替 session=${sessionId}`);
-    const hold = { sessionId, payload, reason, kind, tries: 0, timer: null, turnSeq: turnSeq ?? 0 };
+    const hold = { sessionId, payload, reason, kind, tries: 0, yieldTries: 0, timer: null, turnSeq: turnSeq ?? 0 };
     heldToasts.set(sessionId, hold);
     dbg(`通知暂缓（${reason}），等窗口静下来再补 session=${sessionId} kind=${kind}`);
     scheduleHeldRetry(sessionId);
@@ -275,10 +278,24 @@ export async function apply(ctx) {
 
   function dropHeldToast(sessionId, reason) {
     const hold = heldToasts.get(sessionId);
-    if (!hold) return;
+    if (!hold) return null;
     if (hold.timer) clearTimeout(hold.timer);
+    hold.timer = null;
     heldToasts.delete(sessionId);
     dbg(`丢弃暂缓通知（${reason}）session=${sessionId}`);
+    return hold;
+  }
+
+  /** 新那条没送出去：把刚让位的旧提醒接回来，等下一轮再试，不让两个一起消失 */
+  function restoreHeldToast(hold) {
+    if (!hold) return;
+    if (heldToasts.has(hold.sessionId)) return; // 已有别的在等，别盖掉
+    // 新那条没送成，这条顶上来代表最新这次回响：序号跟着走，
+    // 否则下一轮回看会把它当成「已经被顶掉」再丢一次（实机日志里就是这个下场）。
+    hold.turnSeq = turnSeqBySession.get(hold.sessionId) || hold.turnSeq;
+    heldToasts.set(hold.sessionId, hold);
+    dbg(`新提醒没送出去，接回暂缓的那条 session=${hold.sessionId}`);
+    scheduleHeldRetry(hold.sessionId);
   }
 
   /** 到点回看：还忙着就继续等；静了、或等超了，就把手里这条发出去 */
@@ -302,18 +319,21 @@ export async function apply(ctx) {
       // 那之前旧条目就补发出去了 —— 结果两条都弹，
       // 而且先弹的是上一轮的话（「中间汇报」），把「这才是结论」挤掉。
       // 现在用完成回合的序号来判：序号比暂缓时新，说明有新回响，旧的让位。
+      // 新一轮已经确认是收尾、正排着队等补发（Code 窗口的落字等待、后台任务收齐后的静默期）：
+      // 先让位，但票不撕——它真发出去了，那边会顺手把这条清掉；
+      // 它最后没发出去，排队结束之后这条自己补上，两头都不落空。
+      // 让位有上限：排再久也得自己出声，不能因为对方一直排着就永远不弹。
+      // 2026-12-02 16:39 实机：同一个 Code 窗口 16:39:43 先弹上一轮的「🎉」、16:39:59 又弹这轮的「✨」。
+      if (pendingFlushes.has(sessionId) && hold.yieldTries < HELD_YIELD_MAX_TRIES) {
+        hold.yieldTries += 1;
+        dbg(`排队中的新回合还没发，先让位再等 session=${sessionId} yield=${hold.yieldTries}`);
+        scheduleHeldRetry(sessionId);
+        return;
+      }
       const current = heldToasts.get(sessionId);
       const latestSeq = turnSeqBySession.get(sessionId) || 0;
-      // 新一轮已经确认是收尾、正排着队等补发（Code 窗口的落字等待、后台任务收齐后的静默期）：
-      // 那条才是这一轮真正的结论，手里这条旧的让位。
-      // 光靠 turnSeq 拦不住：新回合的序号要等它走完等待、进到发送那一步才分配，
-      // 这段空档里旧条目看着「没被顶掉」就先弹了（2026-12-02 实机：同一个 Code 窗口
-      // 16:39:43 先弹上一轮的「🎉」，16:39:59 又弹这轮的「✨」）。
-      const waitingNewTurn = pendingFlushes.has(sessionId);
-      if (waitingNewTurn || !current || current !== hold || (hold.turnSeq && latestSeq > hold.turnSeq)) {
-        dbg(waitingNewTurn
-          ? `暂缓通知让位给排队中的新回合，不再补发 session=${sessionId} tries=${hold.tries}`
-          : `暂缓通知已被新回响接替，不再补发 session=${sessionId} tries=${hold.tries}`);
+      if (!current || current !== hold || (hold.turnSeq && latestSeq > hold.turnSeq)) {
+        dbg(`暂缓通知已被新回响接替，不再补发 session=${sessionId} tries=${hold.tries}`);
         if (current === hold) heldToasts.delete(sessionId);
         return;
       }
@@ -598,8 +618,10 @@ export async function apply(ctx) {
     }
 
     // 这一条成了新的回响，手里扣的旧消息就不再单独特发，免得两条撞在一起。
-    dropHeldToast(decision.sessionId, '有更新的回响了');
+    // 但新这条要是没送出去（两条腿都断），让位的旧提醒要接回来，不能两个一起消失。
+    const yielded = dropHeldToast(decision.sessionId, '有更新的回响了');
     const via = await notify(payload);
+    if (via === 'failed') restoreHeldToast(yielded);
     // 两条腿都失败时 via 是 failed：这时要说清没弹出来，
     // 不能只记一行「提交结果」让人以为提醒到了。
     if (via === 'failed') {

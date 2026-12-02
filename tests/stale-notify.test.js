@@ -67,6 +67,8 @@ function makeCtx(dataDir, meta = {}) {
     notifications: {
       async show(input) {
         seen.notified.push(input);
+        // 模拟两条腿都断：送不出去，但不是没有内容
+        if (seen.failNotify) throw new Error("测试环境不弹窗");
         return { shown: true };
       }
     },
@@ -110,6 +112,7 @@ async function withHarness(fn, options = {}) {
     "utf8"
   );
   const { ctx, seen } = makeCtx(dir, options.meta);
+  seen.failNotify = Boolean(options.failNotify);
   toastDependencies.dependencies = { spawnProcess: blockedSpawn, timeoutMs: 200 };
   toastDependencies.heldRetryMs = options.heldRetryMs || RETRY_MS;
   toastDependencies.heldMaxTries = options.heldMaxTries || MAX_TRIES;
@@ -237,6 +240,29 @@ test("开工后那一轮自己说完：弹新的那条，旧的不重复弹", as
     const waited = await sleep(300).then(() => notified.length);
     assert.equal(waited, 1, "扣着的那条已被新回响接替，不该再冒一条");
   });
+});
+
+test("新回合那条送不出去：让位的旧提醒要被接回来，不能两个一起消失", async () => {
+  await withHarness(
+    async ({ send, notified }) => {
+      // 第一轮：判定时窗口又开工，这条先扣在手里
+      send(turnEnd("中间汇报"));
+      send(turnStart());
+      await sleep(80);
+      assert.equal(notified.length, 0, "第一条先扣着");
+
+      // 第二轮说完：这条要真去发了，旧的在此时让位——但它两条腿都断
+      send(turnEnd("这才是结论"));
+
+      // 让位的那条被接回来，下一轮再试一次
+      const arrived = await waitFor(
+        () => notified.some((n) => /中间汇报/.test(String(n.body || ""))),
+        2000
+      );
+      assert.equal(arrived, true, "新那条送不出去时，旧的必须回来补，不能一声不响");
+    },
+    { heldRetryMs: 150, heldMaxTries: 20, failNotify: true }
+  );
 });
 
 // 有新一轮已经在排队等补发（Code 窗口的落字等待、后台任务收齐后的静默期），
