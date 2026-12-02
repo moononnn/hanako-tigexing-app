@@ -211,6 +211,24 @@ test("对照：普通聊天窗口不等落字，后端写完就提醒", async ()
   );
 });
 
+test("扣着的时候会话改了名：补发用的是新标题，不再报旧名字", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send(turnEnd("中间汇报"));
+    send(turnStart());
+    await sleep(60);
+    assert.equal(notified.length, 0, "先扣着");
+
+    // 等它扣着的那会儿，窗口被改了名
+    send({ type: "session_metadata_updated", metadata: { title: "改过名的会话" } });
+
+    const arrived = await waitFor(() => notified.length > 0, 2000);
+    assert.equal(arrived, true, "改名不该把提醒卡死");
+    const title = String(notified[0].title || "");
+    assert.match(title, /改过名的会话/, "标题该用改名后的那个");
+    assert.doesNotMatch(title, /暂缓提醒测试/, "不该还把旧名字报一遍");
+  });
+});
+
 test("对照：判定之后没有新动静，立刻提醒且不带久等说明", async () => {
   await withHarness(async ({ send, notified }) => {
     send(turnEnd("这回真说完了"));

@@ -255,11 +255,15 @@ export async function apply(ctx) {
   // 但总有上限：等再久也得自己出声，不能因为对方一直排着队就永远不会弹。
   const HELD_YIELD_MAX_TRIES = 3;
 
-  function holdStaleToast({ sessionId, payload, reason, kind, turnSeq }) {
+  function holdStaleToast({ sessionId, payload, reason, kind, turnSeq, sessionKey, sessionTitle }) {
     const previous = heldToasts.get(sessionId);
     if (previous?.timer) clearTimeout(previous.timer);
     if (previous) dbg(`暂缓的通知被后一条接替 session=${sessionId}`);
-    const hold = { sessionId, payload, reason, kind, tries: 0, yieldTries: 0, timer: null, turnSeq: turnSeq ?? 0 };
+    const hold = {
+      sessionId, payload, reason, kind, tries: 0, yieldTries: 0, timer: null, turnSeq: turnSeq ?? 0,
+      // 扣着的时候会话可能改了名：记下当时用的标题，补发前换最新的。
+      sessionKey, sessionTitle
+    };
     heldToasts.set(sessionId, hold);
     dbg(`通知暂缓（${reason}），等窗口静下来再补 session=${sessionId} kind=${kind}`);
     scheduleHeldRetry(sessionId);
@@ -298,6 +302,21 @@ export async function apply(ctx) {
     scheduleHeldRetry(hold.sessionId);
   }
 
+  /** 扣着的时候会话可能改了名：补发前把标题里的旧前缀换成最新的，别把旧名字又报一遍 */
+  function withLatestSessionTitle(hold) {
+    const key = hold.sessionKey;
+    const latest = key ? sessionTitlesByPath.get(key) : '';
+    if (!latest || latest === hold.sessionTitle) return hold.payload;
+    const oldPrefix = sessionPrefix(hold.sessionTitle || '');
+    if (!oldPrefix) return hold.payload;
+    const at = hold.payload.title.indexOf(oldPrefix);
+    if (at < 0) return hold.payload;
+    return {
+      ...hold.payload,
+      title: hold.payload.title.slice(0, at) + sessionPrefix(latest) + hold.payload.title.slice(at + oldPrefix.length)
+    };
+  }
+
   /** 到点回看：还忙着就继续等；静了、或等超了，就把手里这条发出去 */
   async function releaseHeldToast(sessionId) {
     const hold = heldToasts.get(sessionId);
@@ -310,9 +329,10 @@ export async function apply(ctx) {
     }
     // 等超了还没静：照样发，但把实情摆在正文末尾，不冒充「刚刚说完」。
     const overdue = Boolean(stale);
+    const base = withLatestSessionTitle(hold);
     const payload = overdue
-      ? { ...hold.payload, body: withOverdueNotice(hold.payload.body) }
-      : hold.payload;
+      ? { ...base, body: withOverdueNotice(base.body) }
+      : base;
     try {
       // 发送前再确认一次：这轮是不是已经被更新的回响顶掉了。
       // 之前只查「暂存表里还有没有」，但新回响要等它自己走到发送那一步才会来清表，
@@ -612,7 +632,9 @@ export async function apply(ctx) {
         payload,
         reason: stale,
         kind: decision.kind,
-        turnSeq: decision.turnSeq
+        turnSeq: decision.turnSeq,
+        sessionKey,
+        sessionTitle
       });
       return;
     }
