@@ -72,6 +72,11 @@ const ACTIVITY_NOTIFICATION_GRACE_MS = 1500;
 // （实测：收齐到新回合开工只隔 95 毫秒），立刻弹就是提前报完成。
 // 这段时间里窗口又开工，就说明那不是收尾，补发作废——伙伴接下来自己会产出真结论。
 const DEFERRED_FLUSH_GRACE_MS = 5000;
+// 宿主把「这一轮还在流式输出」明确报出来（session_status.isStreaming）。
+// turn_end 只说明后端把这条消息写完了，界面上可能还在一个字一个字地吐：
+// 长回复渲染慢时，通知会比最后一个字还早到。
+// 这个状态超过这么久没再刷新就作废，免得漏收一次 false 把提醒永久压住。
+const STREAM_BUSY_STALE_MS = 120000;
 // 安装目录从模块自身位置推：入口就在应用根，lib/notify.ps1 在它下面。
 const INSTALL_DIR = path.dirname(fileURLToPath(import.meta.url));
 // 找不到伙伴头像时的兜底脸（notify.ps1 里也有一份同样的兜底）
@@ -123,6 +128,23 @@ export async function apply(ctx) {
 
   dbg('应用版启动，dataDir=' + dataDir);
   dbg('HANA_HOME 推算为 ' + hanaHome);
+
+  // 开发期状态观测：lib/state-probe.js 不进正式包（云端打包时被剔除），
+  // 缺文件就跳过，不影响提醒。开关是 dataDir/tigexing/probe.flag。
+  // 它在记「一个会话到底什么时候真的停下来」：session_status 的 isStreaming、
+  // agent_start/agent_end/agent_settled、turn_end 这些边界事件都落盘。
+  let stateProbe = null;
+  try {
+    const probeModule = await import('./lib/state-probe.js');
+    if (probeModule.isProbeEnabled(dataDir)) {
+      stateProbe = new probeModule.StateProbe(dataDir);
+      dbg('状态探针已挂 → ' + path.join(dataDir, 'tigexing', 'probe-state.jsonl'));
+    }
+  } catch (error) {
+    if (String(error?.code) !== 'ERR_MODULE_NOT_FOUND') {
+      dbg('状态探针未挂：' + (error?.message || error));
+    }
+  }
 
   // ── 伙伴显示名 ──
   // 应用读不到 Hana 的目录，走总线请求；漏 scope 会静默返空，必须带。
@@ -182,6 +204,9 @@ export async function apply(ctx) {
   // 不用「判定之后有没有开过工」：那样一旦开过工就永远判忙，缓下的通知再也发不出去。
   const turnStarts = new Map();
   const turnEnds = new Map();
+  // 会话级的「还在流式输出」时刻：session_status 报 isStreaming=true 记一笔，
+  // 报 false 清掉。它比 turn_end 更贴近「这个窗口眼下还在动」。
+  const streamingSessions = new Map();
   // 每个会话最新一次「完成回合」的序号。
   // 用来判暂缓的那条是不是已经被更新的回响顶掉了：
   // 补发要走会话查询和文案润色，慢的时候这中间会来新回响，
@@ -199,8 +224,14 @@ export async function apply(ctx) {
   function sessionBusyReason(sessionId) {
     const start = turnStarts.get(sessionId) || 0;
     const end = turnEnds.get(sessionId) || 0;
-    dbg(`忙闲判定 session=${sessionId} start=${start} end=${end}`);
+    const streamedAt = streamingSessions.get(sessionId) || 0;
+    if (streamedAt && Date.now() - streamedAt > STREAM_BUSY_STALE_MS) {
+      streamingSessions.delete(sessionId);
+      dbg(`流式状态太久没刷新，作废 session=${sessionId}`);
+    }
+    dbg(`忙闲判定 session=${sessionId} start=${start} end=${end} streaming=${streamedAt ? 'yes' : 'no'}`);
     if (start > end) return '窗口又开工';
+    if (streamedAt) return '界面还在出字';
     if (backgroundTasks.has(sessionId)) return '后台任务又开始';
     if (waitDebt.has(sessionId)) return '又在等后台结果';
     return '';
@@ -273,8 +304,16 @@ export async function apply(ctx) {
       // 现在用完成回合的序号来判：序号比暂缓时新，说明有新回响，旧的让位。
       const current = heldToasts.get(sessionId);
       const latestSeq = turnSeqBySession.get(sessionId) || 0;
-      if (!current || current !== hold || (hold.turnSeq && latestSeq > hold.turnSeq)) {
-        dbg(`暂缓通知已被新回响接替，不再补发 session=${sessionId} tries=${hold.tries}`);
+      // 新一轮已经确认是收尾、正排着队等补发（Code 窗口的落字等待、后台任务收齐后的静默期）：
+      // 那条才是这一轮真正的结论，手里这条旧的让位。
+      // 光靠 turnSeq 拦不住：新回合的序号要等它走完等待、进到发送那一步才分配，
+      // 这段空档里旧条目看着「没被顶掉」就先弹了（2026-12-02 实机：同一个 Code 窗口
+      // 16:39:43 先弹上一轮的「🎉」，16:39:59 又弹这轮的「✨」）。
+      const waitingNewTurn = pendingFlushes.has(sessionId);
+      if (waitingNewTurn || !current || current !== hold || (hold.turnSeq && latestSeq > hold.turnSeq)) {
+        dbg(waitingNewTurn
+          ? `暂缓通知让位给排队中的新回合，不再补发 session=${sessionId} tries=${hold.tries}`
+          : `暂缓通知已被新回响接替，不再补发 session=${sessionId} tries=${hold.tries}`);
         if (current === hold) heldToasts.delete(sessionId);
         return;
       }
@@ -307,9 +346,10 @@ export async function apply(ctx) {
     return true;
   }
 
-  function scheduleDeferredFlush(info, sessionId) {
+  function scheduleDeferredFlush(info, sessionId, delayMs) {
     const sid = String(sessionId || '').trim();
     cancelPendingFlush(sid, '重新排期');
+    const wait = Number(delayMs) > 0 ? Number(delayMs) : flushGraceMs;
     const timer = setTimeout(() => {
       // 异常不能变成游离的未处理 Promise：旧代码这行在总线回调的 try/catch 里，
       // 搬进 setTimeout 后没人接，通知失败会静默无痕。
@@ -319,10 +359,10 @@ export async function apply(ctx) {
       }).finally(() => {
         pendingFlushes.delete(sid);
       });
-    }, flushGraceMs);
+    }, wait);
     timer.unref?.();
     pendingFlushes.set(sid, { timer, info });
-    dbg(`后台任务收齐，${flushGraceMs}ms 静默期后再补发 session=${sid}`);
+    dbg(`后台任务收齐，${wait}ms 静默期后再补发 session=${sid}`);
   }
   const activityNotifications = new ActivityNotificationTracker();
   // 任务自己刚弹过的提醒：同一伙伴在这个窗口内已经发过一条，完成通知就不补了。
@@ -813,7 +853,30 @@ export async function apply(ctx) {
       return;
     }
 
+    // Code 窗口的回复在客户端里是逐字播的：后端把这条写完（turn_end 到了），
+    // 屏幕上还在一个字一个字地吐，宿主不会把「吐完了」广播出来。
+    // 这一段只能按固定时长等：等完再判忙闲、再发提醒。
+    // 普通聊天窗口不走这条路（观感上后端写完基本就是画面写完）。
+    // 放在后台任务 / 叫醒欠账之后：那两条本来就要等，不必再叠一层。
+    if (!options.deferred) {
+      const settleMs = codeSettleDelay();
+      if (settleMs > 0) {
+        const meta = await resolveSessionMeta({ sessionId, sessionPath: info.sessionPath });
+        if (isCodeSession(meta.namespace)) {
+          dbg(`Code 窗口先等屏幕吐完 ${settleMs}ms session=${sessionId}`);
+          scheduleDeferredFlush(info, sessionId, settleMs);
+          return;
+        }
+      }
+    }
+
     await notifyTurnEnd(info, sessionId, now, releasedByTimeout || debtTimedOut);
+  }
+
+  /** Code 窗口的落字等待时长（毫秒）；0 表示不等 */
+  function codeSettleDelay() {
+    const ms = Number(config.get().codeSettleMs);
+    return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 120000) : 0;
   }
 
   // ── 完成提醒本体（前置检查之外的全部逻辑） ──
@@ -1115,6 +1178,19 @@ export async function apply(ctx) {
       try {
         const et = event?.type || '?';
         if (!isDebugNoisyEvent(et)) dbg(`事件 ${et}`);
+        stateProbe?.record(event, sessionPath);
+
+        // 界面还在出字：turn_end 先到、渲染后到，这个状态才代表窗口真的还动。
+        // 只记状态，不 return：下面 parseSessionAbort 还要拿这个事件做异常兜底。
+        if (et === 'session_status') {
+          const sid = sessionIdFromPath(sessionPath) || String(event?.sessionId || '');
+          if (sid && event?.isStreaming === true) {
+            if (!streamingSessions.has(sid)) dbg(`开始出字 session=${sid}`);
+            streamingSessions.set(sid, Date.now());
+          } else if (sid && event?.isStreaming === false) {
+            if (streamingSessions.delete(sid)) dbg(`出字结束 session=${sid}`);
+          }
+        }
 
         // 宿主活动通知（计划任务 / 巡检完成这类）先记账，稍后按活动会话去重
         if (et === 'notification') {
@@ -1217,6 +1293,7 @@ export async function apply(ctx) {
           if (closedSid) {
             abnormalTurns.forget(closedSid);
             turnStarts.delete(closedSid);
+            streamingSessions.delete(closedSid);
             // 收工时刻和完成序号也要清：留着会让同名会话重建时的忙闲判定串到上一轮。
             turnEnds.delete(closedSid);
             turnSeqBySession.delete(closedSid);

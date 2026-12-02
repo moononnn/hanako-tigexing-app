@@ -41,7 +41,7 @@ const SLOW_QUERY_MS = 40;
 const RETRY_MS = 50;
 const MAX_TRIES = 3; // 50ms × 3 = 150ms 后带实情补发
 
-function makeCtx(dataDir) {
+function makeCtx(dataDir, meta = {}) {
   const seen = { subscribed: null, notified: [] };
   const ctx = {
     dataDir,
@@ -59,7 +59,7 @@ function makeCtx(dataDir) {
         }
         if (verb === "session:get") {
           await new Promise((resolve) => setTimeout(resolve, SLOW_QUERY_MS));
-          return { session: { path: SESSION_PATH, sessionId: SESSION_ID, title: "暂缓提醒测试" } };
+          return { session: { path: SESSION_PATH, sessionId: SESSION_ID, title: "暂缓提醒测试", ...meta } };
         }
         return {};
       }
@@ -101,18 +101,19 @@ const backgroundTask = (action, taskId) => ({
   task: { status: "running" }
 });
 
-async function withHarness(fn) {
+async function withHarness(fn, options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tigexing-stale-"));
   fs.mkdirSync(path.join(dir, "tigexing-app"), { recursive: true });
   fs.writeFileSync(
     path.join(dir, "tigexing-app", "preferences.json"),
-    JSON.stringify({ mergeWindowMs: 1 }),
+    JSON.stringify({ mergeWindowMs: 1, ...(options.prefs || {}) }),
     "utf8"
   );
-  const { ctx, seen } = makeCtx(dir);
+  const { ctx, seen } = makeCtx(dir, options.meta);
   toastDependencies.dependencies = { spawnProcess: blockedSpawn, timeoutMs: 200 };
-  toastDependencies.heldRetryMs = RETRY_MS;
-  toastDependencies.heldMaxTries = MAX_TRIES;
+  toastDependencies.heldRetryMs = options.heldRetryMs || RETRY_MS;
+  toastDependencies.heldMaxTries = options.heldMaxTries || MAX_TRIES;
+  toastDependencies.deferredFlushGraceMs = options.deferredFlushGraceMs || null;
   try {
     await apply(ctx);
     assert.ok(seen.subscribed, "应该订阅了总线");
@@ -125,6 +126,7 @@ async function withHarness(fn) {
     toastDependencies.backgroundTasks = null;
     toastDependencies.heldRetryMs = null;
     toastDependencies.heldMaxTries = null;
+    toastDependencies.deferredFlushGraceMs = null;
     // 设 TIGEXING_KEEP_LOGS=1 可以留下临时目录，查日志用。
     if (!process.env.TIGEXING_KEEP_LOGS) fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -158,6 +160,54 @@ test("判定之后又起后台任务：同样先扣住，不静默丢弃", async
   });
 });
 
+test("界面还在出字：turn_end 到了也不弹，等 isStreaming=false 再补", async () => {
+  await withHarness(async ({ send, notified }) => {
+    // 后端把这条消息写完了（turn_end 到了），界面上还在一个字一个字地吐。
+    send({ type: "session_status", isStreaming: true });
+    send(turnEnd("这段还没吐完"));
+    await sleep(80);
+    assert.equal(notified.length, 0, "界面还在出字，这时候弹就是提前报完成");
+
+    send({ type: "session_status", isStreaming: false });
+    const arrived = await waitFor(() => notified.length > 0, 2000);
+    assert.equal(arrived, true, "渲染结束之后要补上，不能丢");
+    assert.match(String(notified[0].body || ""), /还没吐完/);
+  });
+});
+
+test("对照：没报过 isStreaming 的会话照旧立刻提醒", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send(turnEnd("没有流式状态这一说"));
+    const arrived = await waitFor(() => notified.length > 0, 1000);
+    assert.equal(arrived, true, "缺信号时不能把提醒压死");
+  });
+});
+
+test("Code 窗口：后端写完先等屏幕吐完，不抢在字还在蹦的时候弹", async () => {
+  await withHarness(
+    async ({ send, notified }) => {
+      send(turnEnd("这段还在一个字一个字地蹦"));
+      await sleep(60);
+      assert.equal(notified.length, 0, "后端写完了但屏幕还没吐完，这时候弹就是提前报完成");
+      const arrived = await waitFor(() => notified.length > 0, 2000);
+      assert.equal(arrived, true, "等完要补上，不能丢");
+      assert.match(String(notified[0].body || ""), /蹦/);
+    },
+    { prefs: { codeSettleMs: 200 }, meta: { namespace: "code" } }
+  );
+});
+
+test("对照：普通聊天窗口不等落字，后端写完就提醒", async () => {
+  await withHarness(
+    async ({ send, notified }) => {
+      send(turnEnd("普通窗口不等"));
+      const arrived = await waitFor(() => notified.length > 0, 400);
+      assert.equal(arrived, true, "普通窗口没这回事，不该被拖慢");
+    },
+    { prefs: { codeSettleMs: 20000 }, meta: { namespace: "home" } }
+  );
+});
+
 test("对照：判定之后没有新动静，立刻提醒且不带久等说明", async () => {
   await withHarness(async ({ send, notified }) => {
     send(turnEnd("这回真说完了"));
@@ -187,4 +237,35 @@ test("开工后那一轮自己说完：弹新的那条，旧的不重复弹", as
     const waited = await sleep(300).then(() => notified.length);
     assert.equal(waited, 1, "扣着的那条已被新回响接替，不该再冒一条");
   });
+});
+
+// 有新一轮已经在排队等补发（Code 窗口的落字等待、后台任务收齐后的静默期），
+// 上一轮扣着的那条不能在空档里先冒出来——那段空档里窗口看着「不忙」，
+// 但真正该说的是排队的那条。2026-12-02 16:39 实机：同一个 Code 窗口
+// 16:39:43 先弹上一轮的「🎉」，16:39:59 又弹这轮的「✨」。
+test("排队中的新回合未发之前：上一轮扣着的那条不能先弹", async () => {
+  await withHarness(
+    async ({ send, notified }) => {
+      // 第一轮：判定时又起了后台任务，这条先扣在手里
+      send(turnEnd("中间汇报"));
+      send(backgroundTask("upsert", "child-b"));
+      await sleep(80);
+      assert.equal(notified.length, 0, "第一条先扣着");
+
+      // 第二轮说完，但后台任务还没收工，这条先攒在暂存里
+      send(turnEnd("这才是结论"));
+      await sleep(60);
+      // 后台任务收工，上一句排进静默期，静默期到点才发
+      send(backgroundTask("remove", "child-b"));
+
+      const arrived = await waitFor(() => notified.length > 0, 2000);
+      assert.equal(arrived, true, "新结论要弹出来");
+      const bodies = notified.map((n) => String(n.body || ""));
+      assert.equal(bodies.length, 1, "同一个窗口只该弹一条");
+      assert.match(bodies[0], /这才是结论/);
+      const waited = await sleep(400).then(() => notified.length);
+      assert.equal(waited, 1, "扣着的那条不该抢在排队的新回合前面先冒出来");
+    },
+    { heldRetryMs: 150, heldMaxTries: 20, deferredFlushGraceMs: 300 }
+  );
 });
