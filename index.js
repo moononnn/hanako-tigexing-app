@@ -376,14 +376,15 @@ export async function apply(ctx) {
     : DEFERRED_FLUSH_GRACE_MS;
 
   // 只管定时器，不碰暂存：暂存的归属在 turn_start / 会话关闭那里统一处理。
+  // 返回值是被取消的那一轮（含 turn_end 原始信息），调用方要决定是丢掉还是接着处理。
   function cancelPendingFlush(sessionId, reason) {
     const sid = String(sessionId || '').trim();
     const pending = pendingFlushes.get(sid);
-    if (!pending) return false;
+    if (!pending) return null;
     clearTimeout(pending.timer);
     pendingFlushes.delete(sid);
     dbg(`补发取消（${reason}）session=${sid}`);
-    return true;
+    return pending.info || null;
   }
 
   function scheduleDeferredFlush(info, sessionId, delayMs) {
@@ -642,7 +643,14 @@ export async function apply(ctx) {
     // 这一条成了新的回响，手里扣的旧消息就不再单独特发，免得两条撞在一起。
     // 但新这条要是没送出去（两条腿都断），让位的旧提醒要接回来，不能两个一起消失。
     const yielded = dropHeldToast(decision.sessionId, '有更新的回响了');
-    const via = await notify(payload);
+    let via = 'failed';
+    try {
+      via = await notify(payload);
+    } catch (error) {
+      // 投递自己抛异常也要算「没送出去」：不然让位的旧提醒再也回不来，两个一起消失。
+      dbg('通知投递异常：' + (error?.message || error));
+      via = 'failed';
+    }
     if (via === 'failed') restoreHeldToast(yielded);
     // 两条腿都失败时 via 是 failed：这时要说清没弹出来，
     // 不能只记一行「提交结果」让人以为提醒到了。
@@ -1403,7 +1411,18 @@ export async function apply(ctx) {
             // 靠时间戳分不出同一毫秒里的先后，靠「开工之后还没有新的收工」才分得清。
             if ((turnEnds.get(sid) || 0) <= startAt) turnEnds.delete(sid);
             // 收齐后的静默期内又开工 = 那不是收尾，补发作废。
-            cancelPendingFlush(sid, '窗口又开工');
+            //
+            // 但 Code 窗口先等落字那一段不一样：这一轮已经确认是最终回合、只是屏幕还没吐完，
+            // 用户接着又说一句不代表那一轮不算回响。直接取消会让这条提醒整条消失，
+            // 连「等太久了」都没有（2026-12-02 审包实测场景）。
+            // 所以把被取消的那一轮交回完成提醒：此时窗口刚开工，它会被扣成暂缓，
+            // 等窗口真静下来再补；后面真有更新的回响，turnSeq 会让它让位。
+            const interrupted = cancelPendingFlush(sid, '窗口又开工');
+            if (interrupted) {
+              void handleTurnEnd(interrupted, { deferred: true }).catch((error) => {
+                dbg('落字等待期被开工打断，转暂缓失败：' + (error?.stack || error?.message || error));
+              });
+            }
             // 被压住的那句已经确认是过程，不补发也不堆在内存里。
             // 无条件做：否则「还没排期就来 turn_start」时暂存会漏掉。
             deferredTurns.forget(sid);

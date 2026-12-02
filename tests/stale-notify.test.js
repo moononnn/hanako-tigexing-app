@@ -283,6 +283,26 @@ test("新回合那条送不出去：让位的旧提醒要被接回来，不能�
   );
 });
 
+test("Code 窗口等落字时又开工：那一轮的提醒不能整条消失", async () => {
+  await withHarness(
+    async ({ send, notified }) => {
+      // Code 窗口的最终回合：还在等屏幕落字，用户紧接着又问了一句
+      send(turnEnd("这一轮的话"));
+      await sleep(80); // 等它真正排上「落字等待」，这一段才是要验的
+      send(turnStart());
+
+      // 不符合实际的做法是把这条直接取消（那就永远不弹了）；
+      // 正确做法是扣成暂缓，窗口静下来后补上。
+      const arrived = await waitFor(
+        () => notified.some((n) => /这一轮的话/.test(String(n.body || ""))),
+        2500
+      );
+      assert.equal(arrived, true, "落字等待期的提醒被开工打断后必须补上，不能一声不响");
+    },
+    { prefs: { codeSettleMs: 300 }, meta: { namespace: "code" } }
+  );
+});
+
 // 有新一轮已经在排队等补发（Code 窗口的落字等待、后台任务收齐后的静默期），
 // 上一轮扣着的那条不能在空档里先冒出来——那段空档里窗口看着「不忙」，
 // 但真正该说的是排队的那条。2026-12-02 16:39 实机：同一个 Code 窗口
