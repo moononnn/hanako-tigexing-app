@@ -211,3 +211,16 @@ test("Code 字段传成数组或字符串时忽略，不破坏配置", () => {
     assert.deepEqual(cfg.agentCodeSounds, {});
   }
 });
+
+test("音效四栏只收字符串值：数字、对象、数组、空值一律不落盘", () => {
+  // 这几样以前会被 String() 兜底成 "42" / "[object Object]" / "a,wav" 这种假文件名存进去，
+  // 存了也选不中，白占一条脏数据。
+  const dirty = { hanako: { a: 1 }, agent_b: 42, agent_c: ["a.wav"], agent_d: "", agent_e: "   " };
+  for (const field of ["agentSounds", "agentCodeSounds", "agentCasualSounds", "agentActivitySounds"]) {
+    const cfg = normalizeConfig({ [field]: dirty });
+    assert.deepEqual(cfg[field], {}, `${field} 应把非字符串值全部丢掉`);
+  }
+  // 正常文件名两边的空格照旧 trim 后收下
+  const ok = normalizeConfig({ agentActivitySounds: { hanako: " my.wav ", agent_b: "silent", agent_c: "default" } });
+  assert.deepEqual(ok.agentActivitySounds, { hanako: "my.wav", agent_b: "silent", agent_c: "default" });
+});
