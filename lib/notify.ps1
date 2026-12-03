@@ -202,8 +202,12 @@ $xml = [Windows.Data.Xml.Dom.XmlDocument]::new()
 $xml.LoadXml("<toast$durationAttr><visual><binding template='ToastGeneric'>$img<text>$t2</text><text>$m2</text></binding></visual>$audioTag</toast>")
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AUMID)
-if ($notifier.Setting.ToString() -ne "Enabled") {
-    throw "Windows notification setting: $($notifier.Setting)"
+# ToastNotifier.Setting 在部分 Windows 环境读不到（投影成 null，如 Server SKU）。
+# 读得到值时照旧拦截；读不到时跳过检查直接提交，否则整条 toast 链路会被这一步截断。
+$notifySetting = $null
+try { $notifySetting = $notifier.Setting } catch { }
+if ($null -ne $notifySetting -and $notifySetting.ToString() -ne "Enabled") {
+    throw "Windows notification setting: $notifySetting"
 }
 $notifier.Show($toast)
 # 仅确认 Windows 接受提交；免打扰等系统策略仍可能不显示横幅。
