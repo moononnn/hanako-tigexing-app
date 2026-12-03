@@ -29,8 +29,11 @@ test('所有通知调用方等待交付结果，而非将Promise当成功', () =
   assert.match(routes, /ok: sent/);
 });
 
-test('脚本只在Show成功之后确认提交，并检查系统是否启用通知', () => {
-  assert.match(ps1, /\$notifier\.Setting\.ToString\(\)/);
+test('脚本只在Show成功之后确认提交，并在读到系统通知开关时检查是否启用', () => {
+  // ToastNotifier.Setting 在部分环境读不到（投影成 null），直接 .ToString() 会抛异常、
+  // 把整条 toast 通道掐断（仓库 issue #2）。必须先判空再比较。
+  assert.match(ps1, /\$notifySetting\s*=\s*\$notifier\.Setting/);
+  assert.match(ps1, /\$null -ne \$notifySetting[\s\S]*?\.ToString\(\) -ne "Enabled"/);
   assert.ok(ps1.indexOf('$notifier.Show($toast)') < ps1.indexOf('[Console]::Out.WriteLine("TXS_TOAST_SUBMITTED")'));
   assert.match(entry, /通知提交结果/);
 });
