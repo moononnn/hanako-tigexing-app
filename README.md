@@ -22,9 +22,9 @@
 ## 设置页长这样
 
 <details>
-<summary>展开查看应用版设置页实机截图（v0.1.0）</summary>
+<summary>展开查看应用版设置页实机截图</summary>
 
-![提个醒应用版设置页实机截图（v0.1.0）](https://raw.githubusercontent.com/moononnn/hanako-tigexing-app/main/attachments/tigexing-settings-v0.1.0.png)
+![提个醒应用版设置页实机截图](https://raw.githubusercontent.com/moononnn/hanako-tigexing-app/main/attachments/tigexing-settings-v0.1.0.png)
 
 </details>
 
