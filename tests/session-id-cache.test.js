@@ -22,7 +22,7 @@ async function withTempDir(fn) {
   }
 }
 
-const SAMPLE_PATH = "C:\\Users\\someone\\.hanako\\agents\\hanako\\sessions\\a.jsonl";
+const SAMPLE_PATH = "D:\\hana\\agents\\hanako\\sessions\\a.jsonl";
 
 test("记了就能取回来，并且写进了盘上的账本", async () => {
   await withTempDir(async (dir) => {
@@ -44,7 +44,7 @@ test("路径大小写和斜杠不一样也算同一个会话", async () => {
   await withTempDir(async (dir) => {
     const cache = createSessionIdCache(dir);
     await cache.load();
-    cache.set("C:/Users/Someone/.hanako/agents/hanako/sessions/A.jsonl", { sessionId: "sess_a" });
+    cache.set("D:/hana/agents/hanako/sessions/A.jsonl", { sessionId: "sess_a" });
     assert.equal(cache.get(SAMPLE_PATH).sessionId, "sess_a");
   });
 });
