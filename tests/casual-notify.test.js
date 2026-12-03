@@ -15,11 +15,13 @@ import {
   isAgentCasualMessage,
   casualEntryText,
   CasualTurnTracker,
+  CasualUnreadTracker,
   decideCasualNotify,
   HostNoticeMemory,
   CASUAL_MARKER,
   CASUAL_TURN_GAP_MS,
   CASUAL_REPLY_WINDOW_MS,
+  CASUAL_DUPLICATE_TEXT_MS,
   NOTICE_MATCH_MIN_LEN,
 } from "../lib/casual-notify.js";
 import { buildCasualCopy, casualRuleTitle } from "../lib/notification-copy.js";
@@ -294,6 +296,64 @@ test("宿主通知过期后不再算已提醒", () => {
   }, 1000);
   assert.equal(memory.covers("hanako", "今天有空吗，要不要一起看看", { hostShown: true, now: 1500 }), true);
   assert.equal(memory.covers("hanako", "今天有空吗，要不要一起看看", { hostShown: true, now: 3000 }), false);
+});
+
+// ── 宿主重复投递同一句 ──
+//
+// 实机（2026-12-03 07:29:39 与 07:30:21）：同一句「授权我用一下 聊天设置？」
+// 在 39 秒里到过两次 casual_entry，第二次超出 12 秒的同轮窗口，
+// 被判成新一轮、还从「回话」翻成「主动开口」，同一件事弹了两条。
+// 两次的时刻本来就不一样，只比时刻挡不住，只能比正文。
+
+test("同一句正文在窗口里再来一遍：认作宿主重复投递，不再弹", () => {
+  const tracker = new CasualUnreadTracker();
+  const first = tracker.noteAgentEntry("studio-1:hanako", 1000, "授权我用一下 聊天设置？", 1000);
+  assert.equal(first.covered, false, "第一条要照常提醒");
+  const again = tracker.noteAgentEntry("studio-1:hanako", 39000, "授权我用一下聊天设置？", 40000);
+  assert.equal(again.covered, true, "隔 39 秒的同一句仍是重复投递");
+});
+
+test("同一句正文隔过窗口再来：伙伴真的又说了一遍，照常提醒", () => {
+  const tracker = new CasualUnreadTracker();
+  tracker.noteAgentEntry("studio-1:hanako", 1000, "在吗", 1000);
+  const later = tracker.noteAgentEntry(
+    "studio-1:hanako",
+    1000 + CASUAL_DUPLICATE_TEXT_MS + 1000,
+    "在吗",
+    1000 + CASUAL_DUPLICATE_TEXT_MS + 1000,
+  );
+  assert.equal(later.covered, false);
+});
+
+test("窗口内换了一句正文：不算重复", () => {
+  const tracker = new CasualUnreadTracker();
+  tracker.noteAgentEntry("studio-1:hanako", 1000, "在吗", 1000);
+  assert.equal(tracker.noteAgentEntry("studio-1:hanako", 5000, "我刚看到", 5000).covered, false);
+});
+
+test("只差空白不算换句", () => {
+  const tracker = new CasualUnreadTracker();
+  tracker.noteAgentEntry("studio-1:hanako", 1000, "授权我用一下 聊天设置？", 1000);
+  assert.equal(tracker.noteAgentEntry("studio-1:hanako", 3000, "授权我用一下　聊天设置？", 3000).covered, true);
+});
+
+test("空正文不占位，不会把后面的真话当成重复吞掉", () => {
+  const tracker = new CasualUnreadTracker();
+  assert.equal(tracker.noteAgentEntry("studio-1:hanako", 1000, "   ", 1000).covered, false);
+  assert.equal(tracker.noteAgentEntry("studio-1:hanako", 2000, "   ", 2000).covered, false);
+});
+
+test("重复窗口可注入，不必真等一分钟", () => {
+  const tracker = new CasualUnreadTracker({ duplicateMs: 1000 });
+  tracker.noteAgentEntry("studio-1:hanako", 1000, "在吗", 1000);
+  assert.equal(tracker.noteAgentEntry("studio-1:hanako", 1800, "在吗", 1800).covered, true);
+  assert.equal(tracker.noteAgentEntry("studio-1:hanako", 4000, "在吗", 4000).covered, false);
+});
+
+test("不同伙伴各认各的，不会互相吞", () => {
+  const tracker = new CasualUnreadTracker();
+  tracker.noteAgentEntry("studio-1:hanako", 1000, "在吗", 1000);
+  assert.equal(tracker.noteAgentEntry("studio-1:agent_b", 2000, "在吗", 2000).covered, false);
 });
 
 // ── 文案 ──
