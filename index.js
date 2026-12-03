@@ -45,7 +45,16 @@ import { WaitDebtTracker, parseWaitDebt } from './lib/wait-debt.js';
 import { resolveAgentAvatar } from './lib/agent-avatar.js';
 import { listSounds, resolveSound } from './lib/sounds.js';
 import { normalizeSessionPath, parseSessionIdentity, resolveSessionTitleWithRetry } from './lib/session-title.js';
-import { codeMarker, createSessionMetaResolver, isCodeSession, pickSoundId, pickStyleId } from './lib/session-kind.js';
+import {
+  codeMarker,
+  createSessionMetaResolver,
+  isCodeSession,
+  pickSoundId,
+  pickStyleId,
+  DEFAULT_QUERY_TIMEOUT_MS,
+  PROBE_QUERY_TIMEOUT_MS
+} from './lib/session-kind.js';
+import { createSessionIdCache } from './lib/session-id-cache.js';
 import { createRefineModelConfig } from './lib/refine-model.js';
 import { buildNotificationCopy, buildCasualCopy } from './lib/notification-copy.js';
 import { clipCodePoints } from './lib/text-clip.js';
@@ -128,6 +137,11 @@ export async function apply(ctx) {
 
   dbg('应用版启动，dataDir=' + dataDir);
   dbg('HANA_HOME 推算为 ' + hanaHome);
+
+  // 宿主 sess_xxx 的记忆。事件里给的 sessionId 是会话文件名，按它问 session:get 必然 404；
+  // 真正的 sess_xxx 只藏在成功回包里。记下来之后下一回合直接用它查，重启也还在。
+  const sessionIdCache = createSessionIdCache(dataDir, { log: dbg });
+  void sessionIdCache.load();
 
   // 开发期状态观测：lib/state-probe.js 不进正式包（云端打包时被剔除），
   // 缺文件就跳过，不影响提醒。开关是 dataDir/tigexing/probe.flag。
@@ -416,8 +430,36 @@ export async function apply(ctx) {
     if (!key) return;
     const sessionId = String(session?.sessionId || '').trim();
     const title = typeof session?.title === 'string' ? session.title.trim() : '';
-    if (sessionId) sessionIdsByPath.set(key, sessionId);
+    if (sessionId) {
+      sessionIdsByPath.set(key, sessionId);
+      // 落一份盘：App 重启（也就是宿主重启）之后内存全空，那时候最需要这个。
+      sessionIdCache.set(session?.path || session?.sessionPath, {
+        sessionId,
+        title,
+        namespace: session?.namespace
+      });
+    }
     if (title) sessionTitlesByPath.set(key, title);
+  }
+
+  /** 这个会话在宿主那边的 id（sess_xxx）：内存里没有就翻落盘记忆。 */
+  function knownHostSessionId(sessionPath) {
+    const key = normalizeSessionPath(sessionPath);
+    if (!key) return '';
+    const fromMemory = sessionIdsByPath.get(key);
+    if (fromMemory) return fromMemory;
+    const fromDisk = sessionIdCache.get(sessionPath)?.sessionId || '';
+    if (fromDisk) sessionIdsByPath.set(key, fromDisk);
+    return fromDisk;
+  }
+
+  /** 记下一次成功的分区查询：宿主 id 落内存 + 落盘，标题顺手记住。 */
+  function rememberSessionMeta(sessionPath, meta) {
+    const key = normalizeSessionPath(sessionPath);
+    if (!key || !meta?.sessionId) return;
+    sessionIdsByPath.set(key, meta.sessionId);
+    sessionIdCache.set(sessionPath, meta);
+    if (meta.title) sessionTitlesByPath.set(key, meta.title);
   }
 
   async function refreshSessionTitleIndex() {
@@ -529,10 +571,20 @@ export async function apply(ctx) {
     const cfg = config.get();
     // 先弄清这条提醒是普通窗口还是 Code 页窗口：它同时决定标题记号、文案风格和音效。
     // 查不到就按普通窗口走，绝不让一次查询失败拖住或丢掉提醒。
-    const sessionMeta = await resolveSessionMeta({
+    const metaQuery = {
       sessionId: decision.sessionId,
-      sessionPath: decision.sessionPath
-    });
+      sessionPath: decision.sessionPath,
+      knownSessionId: knownHostSessionId(decision.sessionPath)
+    };
+    let sessionMeta = await resolveSessionMeta({ ...metaQuery, timeoutMs: DEFAULT_QUERY_TIMEOUT_MS });
+    // 宿主卡一下就会超时，超时不是结论：绕开缓存再补一次查询。
+    // 只补一次，仍旧查不到才按普通窗口发 —— 宁可少标一个记号，不能误标。
+    if (sessionMeta.empty) {
+      const retried = await resolveSessionMeta({ ...metaQuery, force: true, timeoutMs: DEFAULT_QUERY_TIMEOUT_MS });
+      dbg(`会话分区补查${retried.empty ? '仍未获' : '成功'} session=${decision.sessionId || 'unknown'}`);
+      if (!retried.empty) sessionMeta = retried;
+    }
+    rememberSessionMeta(decision.sessionPath, sessionMeta);
     const sessionNamespace = sessionMeta.namespace;
     const inCode = isCodeSession(sessionNamespace);
     const styleId = pickStyleId({
@@ -919,7 +971,15 @@ export async function apply(ctx) {
     if (!options.deferred) {
       const settleMs = codeSettleDelay();
       if (settleMs > 0) {
-        const meta = await resolveSessionMeta({ sessionId, sessionPath: info.sessionPath });
+        const meta = await resolveSessionMeta({
+          sessionId,
+          sessionPath: info.sessionPath,
+          knownSessionId: knownHostSessionId(info.sessionPath),
+          // 这一步只为判断「要不要多等十五秒」，用短超时：拖久了反而把回合收尾顶住。
+          // 真判不出来时，doToast 那边还有一次补查。
+          timeoutMs: PROBE_QUERY_TIMEOUT_MS
+        });
+        rememberSessionMeta(info.sessionPath, meta);
         if (isCodeSession(meta.namespace)) {
           dbg(`Code 窗口先等屏幕吐完 ${settleMs}ms session=${sessionId}`);
           scheduleDeferredFlush(info, sessionId, settleMs);

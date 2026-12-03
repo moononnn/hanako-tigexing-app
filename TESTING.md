@@ -2,6 +2,16 @@
 
 当前发布候选：`0.1.1`（2026-10-13；仅修复版本）
 
+## Code 窗口判定的四道坑（2026-12-03，本地开发）
+
+- 现场：16:14 一条 Code 窗口的完成提醒，标题没〔Code〕、文案与音效全走聊天那栏。`debug.log`：`08:13:48.711` 分区判断失败（Session manifest not found）→ `08:13:51.307` 分区判断失败（`session:get` timeout after 2500ms）→ `08:14:22.812` 通知文案 `namespace: null`。同会话在 07:43 / 07:54 两次都是 `namespace: code`，所以是间歇性失手，不是接管错了。
+- 宿主的账：`session-manifest.db` 里该会话 `namespace: code`、`page: code`；按 locator path 查 0.09ms，jsonl 头读 0.21ms，跟大小无关。同一时段宿主日志满屏 `event-loop-stall`（每秒 1 到 2.3 秒），会话投影 `projectionWaitMs` 最高 42787ms，Code 页 `studio-sessions` 算一次节点状态 6675ms。2.5 秒的查询活不下来。
+- 另一条硬事实：宿主 `session:list` 实现里写死了 `namespace: f ? ["home", "app"] : ...`，v2 App 用 `scope: all` 也拿不到 code 名单，schema 也没有 namespace 入参。所以没有「更轻的另一条路」，只能把 `session:get` 做稳。
+- 修复：读缓存先查路径再查 id（之前只写不读）、文件名形态的 id 不问、成功回包的 `sess_xxx` 落盘复用、超时 2500 → 6000ms、失败分 404（60s）与超时（5s）两档保鲜、`doToast` 拿空结果时补查一次。详况见 `PENDING_CHANGES.md`。
+- 定向命令：`node --test tests/session-kind.test.js tests/session-id-cache.test.js`，**27/27 通过**。全量：`node --test "tests/*.test.js"`，**472/472 通过**。
+- 未验证：重载后实机看 Code 窗口那条提醒（记号、文案风格、音效三样）；宿主卡超过 6 秒的极端情形只做了逻辑兜底，没真复现。
+- 沿带记一笔：改标题（知意「重新命名标题」会调 `session:update`）不写 `namespace` 列，跟这次误判无因果关系；但两者走的是同一条宿主管线，宿主忙时互相挤是真的。
+
 ## 完成提醒发送前复检与暂缓补发（2026-10-26，本地开发）
 
 - 现场：Code 窗口的「子代理隔离知意注入」会话弹了一条「〔Code〕子代理隔离知意注入 · 小花回你啦！」。debug.log 时间线：`04:53:32.870` turn_end（stop，最终回合）判「说完了」→ `04:53:35` 分区查询（失败，Session manifest not found）→ `04:54:29` 通知文案才生成 → `04:54:33` 提交成功 → `04:54:44` 会话又开始动，`04:55:28` 起又是 turn_end + toolUse。判定后用 61 秒（其中润色约 54 秒，模型 `MiniMax-M3.1-Flash-Preview`，首次 20 秒超时、重试后成功）。
