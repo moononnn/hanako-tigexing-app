@@ -22,6 +22,10 @@
     --casual-accent: #B07AA8;
     --casual-deep: #8E5A87;
     --casual-soft: #F7EEF5;
+    /* 任务完成（计划任务 / 巡检）那屏的配色：陶土橘，跟另外三屏都不同 */
+    --task-accent: #B8845C;
+    --task-deep: #94663F;
+    --task-soft: #FAF1E9;
     --pink: #E89BB0;          /* 樱花粉点缀 */
     --pink-soft: #FBEDF1;
     --line: rgba(93,122,107,.20);
@@ -124,9 +128,9 @@
     display: block; font-size: 13.5px; font-weight: 600; color: var(--ink); margin-bottom: 5px;
   }
   .snd-folder-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  /* 聊天 / Code 两屏切换：填充色就是状态，绿=聊天，蓝灰=Code */
+  /* 聊天 / Code / 闲聊 / 任务完成四屏切换：填充色就是状态，绿=聊天，蓝灰=Code，藕荷=闲聊，陶土=任务 */
   .snd-mode-switch {
-    display: inline-flex; gap: 4px; padding: 4px; border-radius: 999px;
+    display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 999px;
     background: rgba(93, 122, 107, .10); margin-bottom: 10px;
   }
   .snd-mode-switch button {
@@ -138,6 +142,7 @@
   .snd-mode-switch button[data-mode="chat"][aria-selected="true"] { background: var(--accent); }
   .snd-mode-switch button[data-mode="code"][aria-selected="true"] { background: var(--code-accent); }
   .snd-mode-switch button[data-mode="casual"][aria-selected="true"] { background: var(--casual-accent); }
+  .snd-mode-switch button[data-mode="task"][aria-selected="true"] { background: var(--task-accent); }
   .snd-mode-note {
     font-size: 13.5px; line-height: 1.6; padding: 11px 13px; border-radius: 12px;
     margin-bottom: 10px; border: 1px solid transparent;
@@ -150,6 +155,9 @@
   }
   .snd-mode-note[data-mode="casual"] {
     background: var(--casual-soft); color: var(--casual-deep); border-color: rgba(176, 122, 168, .28);
+  }
+  .snd-mode-note[data-mode="task"] {
+    background: var(--task-soft); color: var(--task-deep); border-color: rgba(184, 132, 92, .28);
   }
   .snd-mode-note b { font-weight: 700; }
 
@@ -170,7 +178,12 @@
   #snd-list[data-mode="casual"] .snd-row {
     grid-template-columns: minmax(60px, .8fr) minmax(116px, 1.15fr) minmax(106px, 1.05fr) minmax(132px, auto);
   }
-  /* 闲聊屏整块换个底色（藕荷），三屏一眼分得开 */
+  /* 任务完成那屏只有音效一个下拉，给宽一点 */
+  #snd-list[data-mode="task"] .snd-head,
+  #snd-list[data-mode="task"] .snd-row {
+    grid-template-columns: minmax(60px, .8fr) minmax(150px, 1.9fr) minmax(132px, auto);
+  }
+  /* 闲聊屏整块换个底色（藕荷），各屏一眼分得开 */
   #snd-list[data-mode="casual"] {
     background: var(--casual-soft); border: 1px solid rgba(176, 122, 168, .22);
     border-radius: 14px; padding: 2px 12px 4px; margin-top: 2px;
@@ -180,6 +193,17 @@
   #snd-list[data-mode="casual"] .dd.dd-follow .dd-trigger {
     color: var(--casual-deep); font-weight: 600; background: #fff;
     border-style: dashed; border-color: rgba(176, 122, 168, .5);
+  }
+  /* 任务完成屏：同样换底色，跟其他三屏分开 */
+  #snd-list[data-mode="task"] {
+    background: var(--task-soft); border: 1px solid rgba(184, 132, 92, .22);
+    border-radius: 14px; padding: 2px 12px 4px; margin-top: 2px;
+  }
+  #snd-list[data-mode="task"] .snd-head { color: var(--task-deep); }
+  #snd-list[data-mode="task"] .snd-row { border-bottom-color: rgba(184, 132, 92, .16); }
+  #snd-list[data-mode="task"] .dd.dd-follow .dd-trigger {
+    color: var(--task-deep); font-weight: 600; background: #fff;
+    border-style: dashed; border-color: rgba(184, 132, 92, .5);
   }
   /* 闲聊只有主助手参与，那一屏就一行，下面这句说明用同一色系 */
   #snd-list[data-mode="casual"] .casual-solo-hint {
@@ -300,6 +324,7 @@
     /* 窄屏时 Code 屏只有四列，两列排就够 */
     #snd-list[data-mode="code"] .snd-row .dd[data-kind="codeSound"] { grid-column: 1 / -1; }
     #snd-list[data-mode="casual"] .snd-row .dd[data-kind="casualSound"] { grid-column: 1 / -1; }
+    #snd-list[data-mode="task"] .snd-row .dd[data-kind="taskSound"] { grid-column: 1 / -1; }
     .snd-row .snd-actions .mini { width: auto; }
   }
   .tip-line { font-size: 13.5px; color: var(--ink-soft); min-height: 20px; margin-top: 9px; font-family: "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; }
@@ -770,16 +795,17 @@
 <section class="pane" data-pane="sound" hidden>
   <div class="pane-lead">
     <h1>谁的声音</h1>
-    <p>谁在说话、哪一扇窗口，决定这条提醒长什么样。聊天、Code、闲聊三套分开配，互不干扰。</p>
+    <p>谁在说话、哪一扇窗口，决定这条提醒长什么样。聊天、Code、闲聊、任务完成四套分开配，互不干扰。</p>
   </div>
 
   <div class="card">
     <h2>按助手个性化</h2>
-    <div class="hint" style="margin-bottom:10px">下面分三屏：<b>聊天窗口</b>是日常聊天用的那一套，<b>Code 窗口</b>是代码窗口跑完时用的那一套，<b>闲聊窗口</b>是侧边栏闲聊用的那一套。点上面的按钮切，切到哪屏就在配哪屏，三屏颜色不一样，不会搞混。</div>
+    <div class="hint" style="margin-bottom:10px">下面分四屏：<b>聊天窗口</b>是日常聊天用的那一套，<b>Code 窗口</b>是代码窗口跑完时用的那一套，<b>闲聊窗口</b>是侧边栏闲聊用的那一套，<b>任务完成</b>是计划任务和巡检跑完时用的那一套。点上面的按钮切，切到哪屏就在配哪屏，四屏颜色不一样，不会搞混。</div>
     <div class="snd-mode-switch" id="snd-mode-switch">
       <button type="button" data-mode="chat" aria-selected="true">聊天窗口</button>
       <button type="button" data-mode="code" aria-selected="false">Code 窗口</button>
       <button type="button" data-mode="casual" aria-selected="false">闲聊窗口</button>
+      <button type="button" data-mode="task" aria-selected="false">任务完成</button>
     </div>
     <div class="snd-mode-note" id="snd-mode-note"></div>
     <div class="hint" style="margin-bottom:8px">🎁 方言风格和「学我说话」<b>这一版暂时用不了</b>：它们原本靠表情包联动挂载，表情包换形态后路径对不上，所以风格列表里暂时不会出现这两类，以后修。其他风格照常。</div>
@@ -1755,7 +1781,7 @@ function boot() {
   }
 
   // ── 按助手个性化（风格 + 音效） ──
-  var sndData = { files: [], agents: [], assignments: {}, styleAssignments: {}, triggerAssignments: {}, codeAssignments: {}, codeStyleAssignments: {}, casualAssignments: {}, casualStyleAssignments: {}, primaryAgent: "", styles: [], agentsError: "" };
+  var sndData = { files: [], agents: [], assignments: {}, styleAssignments: {}, triggerAssignments: {}, codeAssignments: {}, codeStyleAssignments: {}, casualAssignments: {}, casualStyleAssignments: {}, taskAssignments: {}, primaryAgent: "", styles: [], agentsError: "" };
   var esc = function (s) {
     return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   };
@@ -1768,6 +1794,8 @@ function boot() {
   // 闲聊窗口：口径同 Code，没配就是空串 = 跟随聊天窗口
   var casualSndVal = function (a) { return sndData.casualAssignments[a.id] || ""; };
   var casualStyleVal = function (a) { return sndData.casualStyleAssignments[a.id] || ""; };
+  // 任务完成（计划任务 / 巡检）：只有音效，没配就是空串 = 跟随聊天窗口
+  var taskSndVal = function (a) { return sndData.taskAssignments[a.id] || ""; };
   // 提醒时机：default=跟随全局；其余四档按助手覆盖（聊天回复完成档）
   var TRIGGER_OPTIONS = [
     ["default", "跟随全局"],
@@ -1838,6 +1866,10 @@ function boot() {
     return buildSoundOptions(casualSndVal(a) || "", '跟随聊天窗口');
   }
 
+  function taskSoundOptions(a) {
+    return buildSoundOptions(taskSndVal(a) || "", '跟随聊天窗口');
+  }
+
   function buildSoundOptions(current, followLabel) {
     var opts = "";
     if (followLabel) {
@@ -1853,10 +1885,11 @@ function boot() {
     return opts;
   }
 
-  // ── 三屏：聊天窗口 / Code 窗口 / 闲聊窗口 ──
+  // ── 四屏：聊天窗口 / Code 窗口 / 闲聊窗口 / 任务完成 ──
   // 原先想做一张宽表把几套并排，实际用了七个下拉挤一行，字全截成「古风…」「跟随普…」，
   // 看不清等于没配。所以拆成屏：上面切换按钮，切过去就换整套表格和配色。
   // 闲聊那屏只有主助手参与（Hana 的闲聊只接主助手），所以只渲染它一行。
+  // 任务完成那屏只有音效：计划任务和巡检跑完的通知文案是固定的，没得选。
   var sndMode = "chat";
 
   function sndModeNoteText() {
@@ -1866,12 +1899,15 @@ function boot() {
     if (sndMode === "casual") {
       return "<b>闲聊窗口的提醒</b>：你在侧边栏闲聊里收到的那些气泡，标题前面会带「〔闲聊〕」记号。默认「跟随聊天窗口」；这一屏只有主助手能把话说到闲聊里，所以只有它一行能调，其他伙伴调了也不生效。";
     }
+    if (sndMode === "task") {
+      return "<b>任务完成的提醒</b>：计划任务和巡检跑完时弹的那条（两者共用这一套）。默认「跟随聊天窗口」；这一屏只调音效，文案是任务完成自带的，不跟聊天那边走。";
+    }
     return "<b>聊天窗口的提醒</b>：伙伴在普通对话里回完一轮时弹出的那条。风格只改标题语气和正文包装，正文永远是伙伴原话；音效用你放进音效文件夹里的音频；提醒时机只影响「聊天回复完成」，选「跟随全局」就用上面的全局档位。";
   }
 
   // 「跟随聊天窗口」存的是空值，用虚边框标出来，让人知道那不是真选了某一项
   function syncFollowMark(list) {
-    list.querySelectorAll('select[data-kind="codeStyle"], select[data-kind="codeSound"], select[data-kind="casualStyle"], select[data-kind="casualSound"]').forEach(function (sel) {
+    list.querySelectorAll('select[data-kind="codeStyle"], select[data-kind="codeSound"], select[data-kind="casualStyle"], select[data-kind="casualSound"], select[data-kind="taskSound"]').forEach(function (sel) {
       var dd = sel.closest(".dd");
       if (dd) dd.classList.toggle("dd-follow", sel.value === "");
     });
@@ -1883,6 +1919,7 @@ function boot() {
     var note = document.getElementById("snd-mode-note");
     var isCode = sndMode === "code";
     var isCasual = sndMode === "casual";
+    var isTask = sndMode === "task";
 
     if (!sndData.agents.length) {
       list.removeAttribute("data-mode");
@@ -1917,9 +1954,11 @@ function boot() {
       return;
     }
 
-    var html = isCode || isCasual
-      ? '<div class="snd-head"><span class="who"></span><span class="col-style">文案风格</span><span class="col-sound">音效</span><span class="col-action" aria-hidden="true"></span></div>'
-      : '<div class="snd-head"><span class="who"></span><span class="col-style">文案风格</span><span class="col-sound">音效</span><span class="col-trigger">提醒时机</span><span class="col-action" aria-hidden="true"></span></div>';
+    var html = isTask
+      ? '<div class="snd-head"><span class="who"></span><span class="col-sound">音效</span><span class="col-action" aria-hidden="true"></span></div>'
+      : isCode || isCasual
+        ? '<div class="snd-head"><span class="who"></span><span class="col-style">文案风格</span><span class="col-sound">音效</span><span class="col-action" aria-hidden="true"></span></div>'
+        : '<div class="snd-head"><span class="who"></span><span class="col-style">文案风格</span><span class="col-sound">音效</span><span class="col-trigger">提醒时机</span><span class="col-action" aria-hidden="true"></span></div>';
 
     for (var i = 0; i < rows.length; i++) {
       var a = rows[i];
@@ -1933,6 +1972,9 @@ function boot() {
         html += '<select data-agent="' + aid + '" data-kind="casualStyle" title="闲聊窗口的提醒用哪套文案；跟随聊天窗口 = 和聊天那边一样">' + casualStyleOptions(a) + "</select>" +
           '<select data-agent="' + aid + '" data-kind="casualSound" title="闲聊窗口的提醒用哪个音效；跟随聊天窗口 = 和聊天那边一样">' + casualSoundOptions(a) + "</select>" +
           '<span class="snd-actions"><button class="mini" data-preview="' + aid + '" data-mode="casual">试听</button></span>';
+      } else if (isTask) {
+        html += '<select data-agent="' + aid + '" data-kind="taskSound" title="计划任务和巡检跑完的提醒用哪个音效；跟随聊天窗口 = 和聊天那边一样">' + taskSoundOptions(a) + "</select>" +
+          '<span class="snd-actions"><button class="mini" data-preview="' + aid + '" data-mode="task">试听</button></span>';
       } else {
         html += '<select data-agent="' + aid + '" data-kind="style">' + styleOptions(a) + "</select>" +
           '<select data-agent="' + aid + '" data-kind="sound">' + sndOptions(a) + "</select>" +
@@ -1951,6 +1993,7 @@ function boot() {
         var kind = sel.dataset.kind;
         var isCodeSel = kind === "codeStyle" || kind === "codeSound";
         var isCasualSel = kind === "casualStyle" || kind === "casualSound";
+        var isTaskSel = kind === "taskSound";
         var path = kind === "style" || kind === "codeStyle" || kind === "casualStyle"
           ? "/api/agents/style"
           : kind === "trigger"
@@ -1958,7 +2001,7 @@ function boot() {
             : "/api/sounds/assign";
         api(path, {
           method: "POST",
-          body: JSON.stringify({ agentId: sel.dataset.agent, value: sel.value, mode: isCodeSel ? "code" : isCasualSel ? "casual" : "normal" })
+          body: JSON.stringify({ agentId: sel.dataset.agent, value: sel.value, mode: isCodeSel ? "code" : isCasualSel ? "casual" : isTaskSel ? "task" : "normal" })
         }).then(function (rr) {
           if (rr.ok && kind === "style") sndData.styleAssignments = rr.assignments || {};
           if (rr.ok && kind === "sound") sndData.assignments = rr.assignments || {};
@@ -1967,6 +2010,7 @@ function boot() {
           if (rr.ok && kind === "codeSound") sndData.codeAssignments = rr.assignments || {};
           if (rr.ok && kind === "casualStyle") sndData.casualStyleAssignments = rr.assignments || {};
           if (rr.ok && kind === "casualSound") sndData.casualAssignments = rr.assignments || {};
+          if (rr.ok && kind === "taskSound") sndData.taskAssignments = rr.assignments || {};
           syncFollowMark(list);
           showTip("snd-tip", rr.ok ? "已保存 ✓" : "保存失败：" + (rr.error || "未知原因"), rr.ok ? 1500 : 3000);
         }).catch(function () { showTip("snd-tip", "保存失败", 3000); });
@@ -1976,9 +2020,9 @@ function boot() {
     list.querySelectorAll("[data-preview]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var aid = btn.dataset.preview;
-        var wantMode = btn.dataset.mode === "code" ? "code" : btn.dataset.mode === "casual" ? "casual" : "normal";
+        var wantMode = btn.dataset.mode === "code" ? "code" : btn.dataset.mode === "casual" ? "casual" : btn.dataset.mode === "task" ? "task" : "normal";
         var styleKind = wantMode === "code" ? "codeStyle" : wantMode === "casual" ? "casualStyle" : "style";
-        var soundKind = wantMode === "code" ? "codeSound" : wantMode === "casual" ? "casualSound" : "sound";
+        var soundKind = wantMode === "code" ? "codeSound" : wantMode === "casual" ? "casualSound" : wantMode === "task" ? "taskSound" : "sound";
         // 所见即所得：直接读下拉当前选中值（不等保存时序），没有对应控件才回退已保存配置
         var styleSel = list.querySelector('select[data-kind="' + styleKind + '"][data-agent="' + aid + '"]');
         var soundSel = list.querySelector('select[data-kind="' + soundKind + '"][data-agent="' + aid + '"]');
@@ -1991,7 +2035,9 @@ function boot() {
           ? (sndData.codeAssignments[aid] || sndData.assignments[aid] || "default")
           : wantMode === "casual"
             ? (sndData.casualAssignments[aid] || sndData.assignments[aid] || "default")
-            : (sndData.assignments[aid] || "default");
+            : wantMode === "task"
+              ? (sndData.taskAssignments[aid] || sndData.assignments[aid] || "default")
+              : (sndData.assignments[aid] || "default");
         var styleValue = styleSel && styleSel.value ? styleSel.value : fallbackStyle;
         var value = soundSel && soundSel.value ? soundSel.value : fallbackSound;
         api("/api/sound/preview", {
@@ -2011,7 +2057,7 @@ function boot() {
     if (!box) return;
     box.querySelectorAll("button").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        var next = btn.dataset.mode === "code" ? "code" : btn.dataset.mode === "casual" ? "casual" : "chat";
+        var next = btn.dataset.mode === "code" ? "code" : btn.dataset.mode === "casual" ? "casual" : btn.dataset.mode === "task" ? "task" : "chat";
         if (next === sndMode) return;
         sndMode = next;
         box.querySelectorAll("button").forEach(function (b) {
@@ -2035,6 +2081,7 @@ function boot() {
           codeStyleAssignments: r.codeStyleAssignments || {},
           casualAssignments: r.casualAssignments || {},
           casualStyleAssignments: r.casualStyleAssignments || {},
+          taskAssignments: r.taskAssignments || {},
           primaryAgent: r.primaryAgent || "",
           styles: r.styles || [],
           hiddenAgents: r.hiddenAgents || [],

@@ -782,7 +782,13 @@ export async function apply(ctx) {
         dbg('活动提醒伙伴头像读取失败：' + (error?.message || error));
       }
 
-      const soundCfg = (cfg.agentSounds || {})[activity.agentId] || 'default';
+      // 任务完成（计划任务 / 巡检）自己那一栏优先，没配就跟聊天窗口那套（v0.5.0 新增）
+      const soundCfg = pickSoundId({
+        inActivity: true,
+        agentId: activity.agentId,
+        activitySounds: cfg.agentActivitySounds,
+        sounds: cfg.agentSounds
+      });
       let sound;
       if (soundCfg === 'silent') sound = 'silent';
       else if (soundCfg && soundCfg !== 'default') {

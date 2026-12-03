@@ -372,6 +372,8 @@ export default function (app, ctx) {
       // 闲聊窗口单独分配：口径同 Code，空格 = 跟随聊天窗口
       casualAssignments: cfg.agentCasualSounds || {},
       casualStyleAssignments: cfg.agentCasualStyles || {},
+      // 任务完成（计划任务 / 巡检）共用一套音效：空 = 跟随聊天窗口
+      taskAssignments: cfg.agentActivitySounds || {},
       // 闲聊只有主助手参与，设置页靠它决定「闲聊窗口」那屏渲染哪一行
       primaryAgent: await readPrimaryAgentId(),
       triggerAssignments: cfg.agentTriggers || {}
@@ -546,9 +548,15 @@ export default function (app, ctx) {
     const body = await c.req.json().catch(() => ({}));
     const agentId = String(body.agentId || "").trim();
     const value = String(body.value ?? "default").trim();
-    // mode=code / mode=casual 分别写 Code 页窗口、闲聊窗口那一栏；空串 = 跟随聊天窗口
+    // mode=code / casual / task 分别写 Code 页窗口、闲聊窗口、任务完成那一栏；空串 = 跟随聊天窗口
     const mode = String(body.mode || "normal").trim();
-    const field = mode === "code" ? "agentCodeSounds" : mode === "casual" ? "agentCasualSounds" : "agentSounds";
+    const SOUND_FIELDS = {
+      normal: "agentSounds",
+      code: "agentCodeSounds",
+      casual: "agentCasualSounds",
+      task: "agentActivitySounds"
+    };
+    const field = SOUND_FIELDS[mode] || "agentSounds";
     if (!agentId) return c.json({ ok: false, error: "missing agentId" });
     if (mode === "casual" && !(await casualWriteAllowed(agentId))) {
       return c.json({ ok: false, error: "闲聊窗口只有主助手可以设置" }, 403);

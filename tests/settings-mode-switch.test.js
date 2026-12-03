@@ -1,19 +1,21 @@
-// 设置页「聊天窗口 / Code 窗口 / 闲聊窗口」三屏切换。
+// 设置页「聊天窗口 / Code 窗口 / 闲聊窗口 / 任务完成」四屏切换。
 //
 // 这里守的是界面结构，不是像素：每一屏必须各有自己的表头、各自的控件 kind，
-// Code 和闲聊两屏不许再长出「提醒时机」那一列。第一条用例就是防止有人（包括以后的自己）
-// 图省事又把几套配置并回一张宽表——七个下拉挤一行，字全被截掉，等于没配。
+// Code、闲聊、任务完成三屏不许再长出「提醒时机」那一列；任务完成那屏只有音效（文案是固定的）。
+// 第一条用例就是防止有人（包括以后的自己）图省事又把几套配置并回一张宽表——
+// 七个下拉挤一行，字全被截掉，等于没配。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
 const html = fs.readFileSync(new URL("../ui/settings.html", import.meta.url), "utf8");
 
-test("切换器存在，三个按钮各自带 mode", () => {
+test("切换器存在，四个按钮各自带 mode", () => {
   assert.match(html, /id="snd-mode-switch"/);
   assert.match(html, /<button type="button" data-mode="chat" aria-selected="true">聊天窗口<\/button>/);
   assert.match(html, /<button type="button" data-mode="code" aria-selected="false">Code 窗口<\/button>/);
   assert.match(html, /<button type="button" data-mode="casual" aria-selected="false">闲聊窗口<\/button>/);
+  assert.match(html, /<button type="button" data-mode="task" aria-selected="false">任务完成<\/button>/);
 });
 
 test("各屏各自渲染：Code / 闲聊屏只有文案风格和音效，没有提醒时机列", () => {
@@ -34,6 +36,24 @@ test("Code 屏与闲聊屏的控件各写各自的 kind，跟着当前屏走", (
   assert.match(html, /list\.setAttribute\("data-mode", sndMode\)/);
 });
 
+test("任务完成那屏只有音效：没有文案风格、没有提醒时机", () => {
+  // 表头：who + 音效就结束（task 分支单独写一条，不从别的屏拼）
+  assert.match(html, /<span class="who"><\/span><span class="col-sound">音效<\/span><span class="col-action"/);
+  assert.match(html, /data-kind="taskSound"/);
+  // 任务完成那屏不许出现文案风格控件
+  assert.doesNotMatch(html, /data-kind="taskStyle"/);
+  // 屏的识别、表头分支、行分支三处都要认 task
+  assert.match(html, /var isTask = sndMode === "task"/);
+  assert.match(html, /\} else if \(isTask\) \{/);
+});
+
+test("任务完成屏的试听与保存都带 mode=task", () => {
+  assert.match(html, /data-mode="task">试听/);
+  assert.match(html, /isTaskSel \? "task" : "normal"/);
+  // 选择「跟随聊天窗口」（空串）也要能把那栏删掉，后端靠 mode=task 认字段
+  assert.match(html, /kind === "taskSound"\) sndData\.taskAssignments/);
+});
+
 test("闲聊屏只渲染主助手那一行：主助手从主进程读到的 primaryAgent 来", () => {
   // 后端把主助手随 /api/sounds 一起发给页面
   assert.match(html, /primaryAgent: r\.primaryAgent \|\| ""/);
@@ -45,7 +65,7 @@ test("闲聊屏只渲染主助手那一行：主助手从主进程读到的 prim
 
 test("闲聊屏的试听与保存都带 mode=casual", () => {
   assert.match(html, /data-mode="casual">试听/);
-  assert.match(html, /isCasualSel \? "casual" : "normal"/);
+  assert.match(html, /isCasualSel \? "casual"/);
   assert.match(html, /mode: wantMode \}/);
 });
 
@@ -95,4 +115,7 @@ test("跟随状态的虚边框真的挂得上去（.dd 是 beautify-select 包�
   assert.match(html, /sel\.closest\("\.dd"\)/);
   assert.match(html, /classList\.toggle\("dd-follow", sel\.value === ""\)/);
   assert.match(html, /\.dd\.dd-follow \.dd-trigger/);
+  // 任务完成那栏同样要有虚边框标记，橙色系跟其他屏分开
+  assert.match(html, /#snd-list\[data-mode="task"\] \.dd\.dd-follow \.dd-trigger/);
+  assert.match(html, /--task-accent:/);
 });
