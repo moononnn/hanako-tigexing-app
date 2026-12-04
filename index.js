@@ -930,20 +930,8 @@ export async function apply(ctx) {
       dbg(`未确认真实用户参与，跳过提醒 session=${sessionId}`);
       return;
     }
-    // 对话框还有后台任务在跑：先压住，等它们收齐再补发，避免中间过程弹窗。
-    // 兜底挂在 turn_end 上是足够的：唯一需要放行的时刻就是完成回合到来时，没有回合就没有提醒需求。
-    const expired = backgroundTasks.prune(sessionId, now);
-    let releasedByTimeout = false;
+    // 对话框还有后台任务在跑：先压住，收到宿主的明确结束事件后再补发，避免中间过程弹窗。
     let debtTimedOut = false;
-    if (expired.length) {
-      releasedByTimeout = true;
-      dbg(`后台任务超时兜底释放 session=${sessionId} task=${expired.join(',')}`);
-      // 本回合自己就要弹，补发被压住的那条会变成重复；清掉就行，别让它堆在内存里。
-      if (deferredTurns.has(sessionId)) {
-        deferredTurns.take(sessionId, now);
-        dbg(`超时释放后不再补发同会话旧回合（当前回合已弹）session=${sessionId}`);
-      }
-    }
     if (backgroundTasks.has(sessionId)) {
       if (!options.deferred) deferredTurns.stash(sessionId, info, now);
       dbg(`对话框仍有后台任务，暂不提醒 session=${sessionId} remaining=${backgroundTasks.count(sessionId)}`);
@@ -988,7 +976,7 @@ export async function apply(ctx) {
       }
     }
 
-    await notifyTurnEnd(info, sessionId, now, releasedByTimeout || debtTimedOut);
+    await notifyTurnEnd(info, sessionId, now, debtTimedOut);
   }
 
   /** Code 窗口的落字等待时长（毫秒）；0 表示不等 */
@@ -998,7 +986,7 @@ export async function apply(ctx) {
   }
 
   // ── 完成提醒本体（前置检查之外的全部逻辑） ──
-  async function notifyTurnEnd(info, sessionId, now, releasedByTimeout = false) {
+  async function notifyTurnEnd(info, sessionId, now, showOverdueNotice = false) {
     const { agentId, text } = info;
     const cfg = config.get();
     // 刷新配置但保留 Notifier 里的合并窗口状态，否则每轮都会把窗口清空
@@ -1031,11 +1019,9 @@ export async function apply(ctx) {
         agentName: agentName(agentId),
         text,
         sessionPath: info.sessionPath,
-        // 兵底放行的回合不一定是最终结果（后台任务可能还在跑，也可能没收到它的完成通知）。
-        // 只说自己的处境，不猜事实：提个醒能确定的只有「本来在等、等超时了」，
-        // 那活儿是真在跑还是早干完了它无从得知，一个字都不替它断言。
+        // 叫醒结果超时后放行的回合可能仍只是过程句；只说明等待超时，不猜任务是否完成。
         // 也不加括号，免得被当成伙伴自己的口头禅。排在正文末尾，正文让字数（见 notification-copy）。
-        notice: releasedByTimeout ? '等太久了，先叫你一声' : ''
+        notice: showOverdueNotice ? '等太久了，先叫你一声' : ''
       },
       now
     );

@@ -15,7 +15,6 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
 import { apply, toastDependencies } from "../index.js";
-import { BackgroundTaskTracker } from "../lib/background-tasks.js";
 
 // 假 spawn：立即报启动失败，sendToast 返回 false 后退回宿主通道，
 // 既走完真实链路，又不会真的拉 PowerShell 弹系统通知。
@@ -354,80 +353,33 @@ test("补发：正常收齐后补发的通知不带兜底提示", async () => {
   });
 });
 
-// 兵底路径（2026-10-12 交叉审查提出的真实场景）：后台任务的结束通知永久丢失，
-// 任务只在开始时上报过一次。超 TTL 后下一个回合必须能正常提醒，并在正文里说清实情。
-test("兜底：结束通知丢失后，下一个回合照常提醒且正文带实情说明", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tigexing-ttl-"));
-  fs.mkdirSync(path.join(dir, "tigexing-app"), { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, "tigexing-app", "preferences.json"),
-    JSON.stringify({ mergeWindowMs: 1 }),
-    "utf8"
-  );
-  const { ctx, seen } = makeCtx(dir);
-  const tracker = new BackgroundTaskTracker({ ttlMs: 30 });
-  toastDependencies.dependencies = { spawnProcess: blockedSpawn, timeoutMs: 200 };
-  toastDependencies.backgroundTasks = tracker;
-  try {
-    await apply(ctx);
-    const send = (event) => seen.subscribed.callback(event, SESSION_PATH);
-    send(userMessage());
-    await new Promise((resolve) => setTimeout(resolve, 50));
+test("后台任务结束信号迟到时不按十分钟静默期提前放行", async () => {
+  await withHarness(async ({ send, notified }) => {
+    const realNow = Date.now;
+    let fakeNow = realNow();
+    try {
+      Date.now = () => fakeNow;
+      send(backgroundTask("upsert", "quiet-child"));
+      send(turnEnd("这是先到的过程回合"));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(notified.length, 0, "后台任务仍在运行时先压住回合");
 
-    // 只上报开始，永远不来 remove
-    send(backgroundTask("upsert", "leaky"));
-    send(turnEnd("先出一版，任务还在跑"));
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(seen.notified.length, 0, "还有后台任务时不该弹");
+      fakeNow += 11 * 60 * 1000;
+      send(turnEnd("仍在等待后台任务结束"));
+    } finally {
+      Date.now = realNow;
+    }
 
-    // 超 TTL 后的下一个回合：兵底释放，应该弹出来
-    send(turnEnd("这是后来的消息"));
-    assert.equal(await waitFor(() => seen.notified.length > 0), true, "兵底释放后应正常提醒");
-    assert.equal(seen.notified.length, 1, "只弹这一条");
-    assert.match(String(seen.notified[0].body || ""), /等太久了/, "正文应说明是等太久才放行");
-    const text = `${seen.notified[0].title || ""} ${seen.notified[0].body || ""}`;
-    assert.doesNotMatch(seen.notified[0].title || "", /这版可能还会变/, "提示只进正文，不进标题");
-  } finally {
-    toastDependencies.dependencies = undefined;
-    toastDependencies.backgroundTasks = null;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
+    const premature = await waitFor(() => notified.length > 0, 1000);
+    assert.equal(premature, false, "超过十分钟没有更新也不能猜任务已结束");
 
-// 兵底释放时，当前回合自己就要弹，补发旧回合会变成重复；旧的那条必须被清掉而不是堆着。
-test("兜底：释放时不补发旧回合，避免重复弹", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tigexing-ttl2-"));
-  fs.mkdirSync(path.join(dir, "tigexing-app"), { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, "tigexing-app", "preferences.json"),
-    JSON.stringify({ mergeWindowMs: 1 }),
-    "utf8"
-  );
-  const { ctx, seen } = makeCtx(dir);
-  toastDependencies.dependencies = { spawnProcess: blockedSpawn, timeoutMs: 200 };
-  toastDependencies.backgroundTasks = new BackgroundTaskTracker({ ttlMs: 30 });
-  try {
-    await apply(ctx);
-    const send = (event) => seen.subscribed.callback(event, SESSION_PATH);
-    send(userMessage());
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    send(backgroundTask("upsert", "leaky"));
-    send(turnEnd("被压住的第一条"));
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    send(turnEnd("后来的第二条"));
-    assert.equal(await waitFor(() => seen.notified.length > 0), true);
-    await new Promise((resolve) => setTimeout(resolve, 150));
-
-    assert.equal(seen.notified.length, 1, "不能既弹当前回合又补发旧回合");
-    const text = `${seen.notified[0].title || ""} ${seen.notified[0].body || ""}`;
-    assert.match(text, /后来的第二条/);
-    assert.doesNotMatch(text, /被压住的第一条/);
-  } finally {
-    toastDependencies.dependencies = undefined;
-    toastDependencies.backgroundTasks = null;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+    send(backgroundTask("remove", "quiet-child"));
+    assert.equal(await waitFor(() => notified.length > 0), true, "收到明确结束事件后应按原流程补发");
+    assert.equal(notified.length, 1, "只补发一条");
+    const text = `${notified[0].title || ""} ${notified[0].body || ""}`;
+    assert.match(text, /仍在等待后台任务结束/);
+    assert.doesNotMatch(text, /等太久了/, "后台任务静默超时不再生成提前放行提示");
+  });
 });
 
 test("模型额度错误会触发异常提醒，并保留停止原因和已收到的内容", async () => {
