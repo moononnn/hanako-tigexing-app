@@ -119,3 +119,39 @@ test("会话不健康：同一周期去重，新回合重新允许提醒", () =>
   assert.equal(tracker.onSessionUnhealthy({ sessionId: "s1", recentErrors: 3, totalChecked: 3 }), true);
   assert.equal(alerts.length, 2);
 });
+
+test("宿主重启这一轮：失败候选作废，不报断联", () => {
+  const { tracker, pending, alerts } = fixture();
+  tracker.beginUserTurn("s1");
+  tracker.onTurnFailure(failure());
+  assert.equal(pending.size, 1, "失败候选应先记下并计时");
+
+  assert.equal(tracker.onHostRestart("s1"), true, "有候选在等，这一轮被宿主接过去了");
+  assert.equal(pending.size, 0, "候选作废后不该再计时");
+  assert.equal(tracker.flush("s1"), false, "不能再报出来");
+  assert.equal(alerts.length, 0, "不该有断联提醒");
+});
+
+test("没有失败候选时宿主重启：不报错，也不影响后续提醒", () => {
+  const { tracker, pending, alerts } = fixture();
+  assert.equal(tracker.onHostRestart("s1"), false, "本来就没有候选");
+  assert.equal(pending.size, 0);
+  assert.equal(alerts.length, 0);
+
+  tracker.beginUserTurn("s1");
+  tracker.onTurnFailure(failure());
+  assert.equal(tracker.flush("s1"), true, "后续真失败仍要能提醒");
+  assert.equal(alerts.length, 1);
+});
+
+test("宿主重启后这一轮又失败：仍然要报断联", () => {
+  const { tracker, pending, alerts } = fixture();
+  tracker.beginUserTurn("s1");
+  tracker.onTurnFailure(failure());
+  tracker.onHostRestart("s1");
+  assert.equal(pending.size, 0);
+
+  tracker.onTurnFailure(failure({ errorMessage: "WebSocket error" }));
+  assert.equal(tracker.flush("s1"), true, "重启后又失败，该报还是要报");
+  assert.equal(alerts.length, 1);
+});

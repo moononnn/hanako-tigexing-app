@@ -437,3 +437,48 @@ test("断联提醒开关关闭时不弹模型错误通知", async () => {
     assert.equal(notified.length, 0);
   }, { abnormalEnabled: false });
 });
+
+// 2026-12-04 实机（〔Code〕桌宠身体补全与键盘调整）：
+// 模型这轮报错收尾后，宿主 40 毫秒内 agent_end → agent_start 把这一轮接上去重跑，
+// 那一轮随后正常答完。提个醒却按「断联」报了「这轮没接上」，
+// 还因为窗口一直忙被扣了 5 分钟才强发出来。
+// 真正的断联不长这样：turn_end(error) → agent_end → agent_settled，没有 agent_start。
+test("宿主重启这一轮时不算断联，不弹「这轮没接上」", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send({
+      type: "turn_end",
+      agentId: "hanako",
+      message: {
+        stopReason: "error",
+        errorMessage: "Image request history changed during preparation",
+        content: []
+      }
+    });
+    // 宿主接上去了：这一轮没断
+    send({ type: "agent_end", agentId: "hanako", messages: [], willRetry: true });
+    send({ type: "agent_start", agentId: "hanako" });
+
+    await new Promise((resolve) => setTimeout(resolve, 3200));
+    assert.equal(notified.length, 0, "宿主自己接上了这一轮，不该报断联");
+  });
+});
+
+test("对照：没有 agent_start（真断联）仍然要弹提醒", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send({
+      type: "turn_end",
+      agentId: "hanako",
+      message: {
+        stopReason: "error",
+        errorMessage: "WebSocket error",
+        content: []
+      }
+    });
+    send({ type: "agent_end", agentId: "hanako", messages: [], willRetry: false });
+    send({ type: "agent_settled", agentId: "hanako" });
+
+    const delivered = await waitFor(() => notified.length > 0, 6000);
+    assert.equal(delivered, true, "真的没人接了，必须提醒");
+    assert.match(String(notified[0].title || ""), /这轮没接上/);
+  });
+});

@@ -294,9 +294,14 @@ export async function apply(ctx) {
     hold.timer.unref?.();
   }
 
-  function dropHeldToast(sessionId, reason) {
+  /**
+   * 丢弃暂缓通知。
+   * kind 给了就只丢那一种：失败提醒（kind=failure）和完成提醒（first/append）不能混着丢。
+   */
+  function dropHeldToast(sessionId, reason, kind) {
     const hold = heldToasts.get(sessionId);
     if (!hold) return null;
+    if (kind && hold.kind !== kind) return null;
     if (hold.timer) clearTimeout(hold.timer);
     hold.timer = null;
     heldToasts.delete(sessionId);
@@ -1444,6 +1449,18 @@ export async function apply(ctx) {
           return;
         }
 
+        // 宿主又起了新一轮 agent：这一轮没断，是宿主自己接上去重跑的。
+        // 这一轮后来真答完了（实机 2026-12-04 22:09：模型报错收尾后宿主 40 毫秒内
+        // agent_end → agent_start 接着跑，22:10:16 正常收尾）。
+        // 失败提醒只管「真的没人接了」，这种不算，所以把待发的失败提醒撤掉。
+        if (et === 'agent_start') {
+          const sid = sessionIdFromPath(sessionPath);
+          if (sid && abnormalTurns.onHostRestart(sid)) {
+            dbg(`宿主重启了这一轮，失败提醒作废 session=${sid}`);
+          }
+          return;
+        }
+
         // 回合重新开始：被压住的那句已经确认是过程，直接丢弃不补发。
         if (et === 'turn_start') {
           const sid = sessionIdFromPath(sessionPath) || String(event?.sessionId || '');
@@ -1545,7 +1562,11 @@ export async function apply(ctx) {
           abnormalTurns.onTurnFailure(silent);
           return;
         }
-        if (shouldNotifyCompletedTurn(info)) abnormalTurns.onTurnSuccess(info.sessionId);
+        if (shouldNotifyCompletedTurn(info)) {
+          abnormalTurns.onTurnSuccess(info.sessionId);
+          // 这一轮后来接上了：那朵「这轮没接上」已经过时，别再补发出去。
+          dropHeldToast(info.sessionId, '这轮后来接上了', 'failure');
+        }
         await handleTurnEnd(info);
       } catch (error) {
         dbg('事件处理异常：' + (error?.stack || error?.message || error));
