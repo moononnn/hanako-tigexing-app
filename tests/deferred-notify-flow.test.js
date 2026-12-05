@@ -228,6 +228,23 @@ test("静默期内窗口又开工，补发作废（那是过程句，不是收�
   });
 });
 
+// 回归 2026-12-05：同一个任务的两段话不该各弹一条。
+// 实机现场（〔Hana更新后故障溯源〕）：后台任务收齐后排在 01:07:05 的那次补发被窗口开工打断，
+// 按设计转交回完成提醒；01:07:48 那一轮又正常收工。两条文案生成期间互不感知，各弹一条，
+// 标题一模一样、正文分别是那两段话。让位规则：生成文案期间该会话已有更新的回响，旧那条作废。
+test("回归 2026-12-05：两轮几乎同时收工，只弹最后一条", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send(turnEnd("过程句：我先把 WB 那份结论核了一遍"));
+    send(turnEnd("真结论：精简查询其实已经用上了"));
+    assert.equal(await waitFor(() => notified.length > 0), true, "最后一轮该弹");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(notified.length, 1, "同一件事不该弹两条");
+    const text = `${notified[0].title || ""} ${notified[0].body || ""}`;
+    assert.match(text, /精简查询/);
+    assert.doesNotMatch(text, /WB 那份结论/, "旧回响不该跟着再弹一条");
+  }, { mergeWindowMs: 0 });
+});
+
 test("静默期内会话关闭，不补发", async () => {
   await withHarness(async ({ send, notified }) => {
     send(backgroundTask("upsert", "child-a"));

@@ -672,6 +672,16 @@ export async function apply(ctx) {
       }
     }
 
+    // 生成文案可能要几十秒（润色超时还得再等一轮）。这段时间里同一会话又收了一轮工，
+    // 手里这条就成了旧回响：新的那条会自己弹，这条再弹就是把同一件事说两遍。
+    // （2026-12-05 实机：01:07:05 转交的补发和 01:07:48 那轮各弹了一条，标题一样正文不同。）
+    // 暂缓队列本来就有这条让位规则（holdStaleToast 里比 turnSeq），直发这条路缺了同一道闸。
+    const newestSeq = turnSeqBySession.get(decision.sessionId) || 0;
+    if (decision.turnSeq && newestSeq > decision.turnSeq) {
+      dbg(`有更新的回响，这条让位 session=${decision.sessionId} seq=${decision.turnSeq} newest=${newestSeq}`);
+      return;
+    }
+
     // 从判定到这里，中间走完了分区查询、润色、标题、头像、音效。
     // 这段时间里会话要是又开工，这条提醒就不能现在发——但也不能丢：
     // 每个回合都得有回响，先扣在手里，等窗口真正静下来再补。
