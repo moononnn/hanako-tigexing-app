@@ -5,7 +5,7 @@
 // 这期间窗口已经进了下一轮，通知才慢吞吞弹出来，看着就是「明明还在干活却报了回你啦」。
 //
 // 规则：发送前发现窗口还忙着，这条不丢——先扣在手里，等它闲下来补发；
-// 真等太久还是忙，就带上「等太久了」照样发。每个回合都得有回响。
+// 窗口一直静不下来（Code 页长任务就是），扣到上限就作废，不再硬塞一句「等太久了」。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -39,7 +39,7 @@ const SESSION_ID = "stale-1";
 const SLOW_QUERY_MS = 40;
 // 测试里把回看间隔压短，不用真等 15 秒 × 20 次。
 const RETRY_MS = 50;
-const MAX_TRIES = 3; // 50ms × 3 = 150ms 后带实情补发
+const MAX_TRIES = 3; // 50ms × 3 = 150ms 后作废，不硬发
 
 function makeCtx(dataDir, meta = {}) {
   const seen = { subscribed: null, notified: [] };
@@ -135,7 +135,7 @@ async function withHarness(fn, options = {}) {
   }
 }
 
-test("判定之后窗口又开工：当下不弹，等不动了再补，绝不静默", async () => {
+test("判定之后窗口又开工：当下不弹，一直忙下去就作废", async () => {
   await withHarness(async ({ send, notified }) => {
     send(turnEnd("第二轮的中间汇报"));
     // 发送链路还在查会话、拼文案，这时候窗口已经进了下一轮
@@ -143,23 +143,20 @@ test("判定之后窗口又开工：当下不弹，等不动了再补，绝不�
     await sleep(60);
     assert.equal(notified.length, 0, "还忙着的时候不该弹「回你啦」");
 
-    // 一直没等到收工，到次数上限后带着实情补上
-    const arrived = await waitFor(() => notified.length > 0, 2000);
-    assert.equal(arrived, true, "等超了也必须补一条，不能一声不响");
-    const body = String(notified[0].body || "");
-    assert.match(body, /等太久了/, "补发时要说清这是久等来的");
-    assert.match(body, /中间汇报/, "原来的内容还在");
+    // 一直没等到收工：这条已经过时，作废，不硬塞
+    await sleep(400);
+    assert.equal(notified.length, 0, "窗口一直忙着，过时的进度话不该补弹");
   });
 });
 
-test("判定之后又起后台任务：同样先扣住，不静默丢弃", async () => {
+test("判定之后又起后台任务：先扣住，后台任务不结就不弹过时的", async () => {
   await withHarness(async ({ send, notified }) => {
     send(turnEnd("先把话说完"));
     send(backgroundTask("upsert", "child-b"));
     await sleep(60);
     assert.equal(notified.length, 0, "后台任务又跑起来了，现在弹就是打断人");
-    const arrived = await waitFor(() => notified.length > 0, 2000);
-    assert.equal(arrived, true, "最后仍要有回响");
+    await sleep(400);
+    assert.equal(notified.length, 0, "后台任务还在跑，过时的进度话不该弹");
   });
 });
 
@@ -213,13 +210,16 @@ test("对照：普通聊天窗口不等落字，后端写完就提醒", async ()
 
 test("扣着的时候会话改了名：补发用的是新标题，不再报旧名字", async () => {
   await withHarness(async ({ send, notified }) => {
+    // 屏幕还在吐字，这条先扣着（短时间的忙，后面会静下来）
+    send({ type: "session_status", isStreaming: true });
     send(turnEnd("中间汇报"));
-    send(turnStart());
     await sleep(60);
     assert.equal(notified.length, 0, "先扣着");
 
     // 等它扣着的那会儿，窗口被改了名
     send({ type: "session_metadata_updated", metadata: { title: "改过名的会话" } });
+    // 吐字结束，窗口静了，该补发了
+    send({ type: "session_status", isStreaming: false });
 
     const arrived = await waitFor(() => notified.length > 0, 2000);
     assert.equal(arrived, true, "改名不该把提醒卡死");
@@ -283,21 +283,17 @@ test("新回合那条送不出去：让位的旧提醒要被接回来，不能�
   );
 });
 
-test("Code 窗口等落字时又开工：那一轮的提醒不能整条消失", async () => {
+test("Code 窗口等落字时又开工：那条已过时，不补弹", async () => {
   await withHarness(
     async ({ send, notified }) => {
-      // Code 窗口的最终回合：还在等屏幕落字，用户紧接着又问了一句
+      // Code 窗口的最终回合：还在等屏幕落字，紧接着窗口又开工了
       send(turnEnd("这一轮的话"));
       await sleep(80); // 等它真正排上「落字等待」，这一段才是要验的
       send(turnStart());
 
-      // 不符合实际的做法是把这条直接取消（那就永远不弹了）；
-      // 正确做法是扣成暂缓，窗口静下来后补上。
-      const arrived = await waitFor(
-        () => notified.some((n) => /这一轮的话/.test(String(n.body || ""))),
-        2500
-      );
-      assert.equal(arrived, true, "落字等待期的提醒被开工打断后必须补上，不能一声不响");
+      // 被接回暂缓之后，窗口一直在干：旧那条是过程句，扣满就作废
+      await sleep(600);
+      assert.equal(notified.length, 0, "窗口又开工后，旧那条不该再弹出来");
     },
     { prefs: { codeSettleMs: 300 }, meta: { namespace: "code" } }
   );

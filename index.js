@@ -253,11 +253,11 @@ export async function apply(ctx) {
 
   // 暂缓发出的通知。判定过时不能丢——每个回合都得有回响；
   // 成品（标题/正文/头像/音效）先缓在这里，等会话真正安静了再发。
-  // 真等太久还是忙，就带上「等太久了」的实情照样发，绝不一声不响。
+  // 窗口一直静不下来（Code 页长任务就是这样）：扣到上限直接作废，不硬塞一句「等太久了」。
+  // 那种硬发出去的多半是过时的进度话，比不发还烦（2026-12-05 实机同一个窗口连弹两次）。
   const heldToasts = new Map();
   const HELD_RETRY_MS = 15000;
-  const HELD_MAX_TRIES = 20; // 15 秒 × 20 约 5 分钟
-  const HELD_OVERDUE_NOTICE = '等太久了，先叫你一声';
+  const HELD_MAX_TRIES = 20; // 15 秒 × 20 约 5 分钟，到点作废
   // 测试可以注入更短的回看间隔与更少的尝试次数，不必真等五分钟。
   const heldRetryMs = Number(deps.heldRetryMs) > 0
     ? Number(deps.heldRetryMs)
@@ -336,22 +336,25 @@ export async function apply(ctx) {
     };
   }
 
-  /** 到点回看：还忙着就继续等；静了、或等超了，就把手里这条发出去 */
+  /** 到点回看：还忙着就继续等；静了才发；一直静不下来就作废，不硬塞过时的话 */
   async function releaseHeldToast(sessionId) {
     const hold = heldToasts.get(sessionId);
     if (!hold) return;
     hold.tries += 1;
     const stale = sessionBusyReason(sessionId);
-    if (stale && hold.tries < heldMaxTries) {
-      scheduleHeldRetry(sessionId);
+    if (stale) {
+      if (hold.tries < heldMaxTries) {
+        scheduleHeldRetry(sessionId);
+        return;
+      }
+      // 扣到上限还没静：这条已经过时了。窗口还在动，说明后面一定还有真结论，
+      // 与其把半句进度话塞出去，不如作废，等真收尾那轮自己弹。
+      if (hold.timer) clearTimeout(hold.timer);
+      heldToasts.delete(sessionId);
+      dbg(`暂缓通知扣太久，作废 session=${sessionId} tries=${hold.tries} reason=${stale}`);
       return;
     }
-    // 等超了还没静：照样发，但把实情摆在正文末尾，不冒充「刚刚说完」。
-    const overdue = Boolean(stale);
-    const base = withLatestSessionTitle(hold);
-    const payload = overdue
-      ? { ...base, body: withOverdueNotice(base.body) }
-      : base;
+    const payload = withLatestSessionTitle(hold);
     try {
       // 发送前再确认一次：这轮是不是已经被更新的回响顶掉了。
       // 之前只查「暂存表里还有没有」，但新回响要等它自己走到发送那一步才会来清表，
@@ -378,18 +381,13 @@ export async function apply(ctx) {
       }
       heldToasts.delete(sessionId);
       const via = await notify(payload);
-      dbg(`暂缓通知补发 session=${sessionId} tries=${hold.tries} overdue=${overdue} via=${via} title=${payload.title}`);
+      dbg(`暂缓通知补发 session=${sessionId} tries=${hold.tries} via=${via} title=${payload.title}`);
     } catch (error) {
       heldToasts.delete(sessionId);
       dbg('暂缓通知补发失败：' + (error?.message || error));
     }
   }
 
-  /** 正文只剩 24 字的款，备注插在末尾，正文相应让字数 */
-  function withOverdueNotice(body) {
-    const room = Math.max(10, 24 - HELD_OVERDUE_NOTICE.length);
-    return `${clipCodePoints(body, room)} ${HELD_OVERDUE_NOTICE}`;
-  }
   const flushGraceMs = Number(deps.deferredFlushGraceMs) > 0
     ? Number(deps.deferredFlushGraceMs)
     : DEFERRED_FLUSH_GRACE_MS;
@@ -946,7 +944,6 @@ export async function apply(ctx) {
       return;
     }
     // 对话框还有后台任务在跑：先压住，收到宿主的明确结束事件后再补发，避免中间过程弹窗。
-    let debtTimedOut = false;
     if (backgroundTasks.has(sessionId)) {
       if (!options.deferred) deferredTurns.stash(sessionId, info, now);
       dbg(`对话框仍有后台任务，暂不提醒 session=${sessionId} remaining=${backgroundTasks.count(sessionId)}`);
@@ -958,7 +955,6 @@ export async function apply(ctx) {
     // 压住就行、不补发：真叫醒落地后一定会起新回合，那时 partner 已经说过真正的话了。
     const expiredDebt = waitDebt.prune(sessionId, now);
     if (expiredDebt.length) {
-      debtTimedOut = true;
       dbg(`叫醒超时兜底释放 session=${sessionId} wait=${expiredDebt.join(',')}`);
     }
     if (waitDebt.has(sessionId)) {
@@ -991,7 +987,7 @@ export async function apply(ctx) {
       }
     }
 
-    await notifyTurnEnd(info, sessionId, now, debtTimedOut);
+    await notifyTurnEnd(info, sessionId, now);
   }
 
   /** Code 窗口的落字等待时长（毫秒）；0 表示不等 */
@@ -1001,7 +997,7 @@ export async function apply(ctx) {
   }
 
   // ── 完成提醒本体（前置检查之外的全部逻辑） ──
-  async function notifyTurnEnd(info, sessionId, now, showOverdueNotice = false) {
+  async function notifyTurnEnd(info, sessionId, now) {
     const { agentId, text } = info;
     const cfg = config.get();
     // 刷新配置但保留 Notifier 里的合并窗口状态，否则每轮都会把窗口清空
@@ -1033,10 +1029,7 @@ export async function apply(ctx) {
         agentId,
         agentName: agentName(agentId),
         text,
-        sessionPath: info.sessionPath,
-        // 叫醒结果超时后放行的回合可能仍只是过程句；只说明等待超时，不猜任务是否完成。
-        // 也不加括号，免得被当成伙伴自己的口头禅。排在正文末尾，正文让字数（见 notification-copy）。
-        notice: showOverdueNotice ? '等太久了，先叫你一声' : ''
+        sessionPath: info.sessionPath
       },
       now
     );
@@ -1492,10 +1485,10 @@ export async function apply(ctx) {
             // 收齐后的静默期内又开工 = 那不是收尾，补发作废。
             //
             // 但 Code 窗口先等落字那一段不一样：这一轮已经确认是最终回合、只是屏幕还没吐完，
-            // 用户接着又说一句不代表那一轮不算回响。直接取消会让这条提醒整条消失，
-            // 连「等太久了」都没有（2026-12-02 审包实测场景）。
+            // 用户接着又说一句不代表那一轮不算回响。直接取消会让这条提醒整条消失。
             // 所以把被取消的那一轮交回完成提醒：此时窗口刚开工，它会被扣成暂缓，
-            // 等窗口真静下来再补；后面真有更新的回响，turnSeq 会让它让位。
+            // 等窗口真静下来再补；后面真有更新的回响，turnSeq 会让它让位；
+            // 一直静不下来就按扣满上限作废，不硬塞过时的话。
             const interrupted = cancelPendingFlush(sid, '窗口又开工');
             if (interrupted) {
               void handleTurnEnd(interrupted, { deferred: true }).catch((error) => {
