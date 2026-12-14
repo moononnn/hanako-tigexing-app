@@ -61,6 +61,10 @@ function makeCtx(dataDir, meta = {}) {
           await new Promise((resolve) => setTimeout(resolve, SLOW_QUERY_MS));
           return { session: { path: SESSION_PATH, sessionId: SESSION_ID, title: "暂缓提醒测试", ...meta } };
         }
+        // 宿主对 App 开放的运行时状态只有这一处：isStreaming。
+        if (verb === "session:context") {
+          return { context: { isStreaming: meta.contextStreaming === true } };
+        }
         return {};
       }
     },
@@ -90,6 +94,8 @@ async function waitFor(predicate, timeoutMs = 4000) {
 
 const userMessage = () => ({ type: "session_user_message", sessionId: SESSION_ID });
 const turnStart = () => ({ type: "turn_start", sessionId: SESSION_ID });
+// 宿主宣告这一整轮跑完了：Code 窗口的完成提醒要等它。
+const agentSettled = () => ({ type: "agent_settled" });
 const turnEnd = (text) => ({
   type: "turn_end",
   agentId: "hanako",
@@ -117,6 +123,7 @@ async function withHarness(fn, options = {}) {
   toastDependencies.heldRetryMs = options.heldRetryMs || RETRY_MS;
   toastDependencies.heldMaxTries = options.heldMaxTries || MAX_TRIES;
   toastDependencies.deferredFlushGraceMs = options.deferredFlushGraceMs || null;
+  toastDependencies.settleFallbackMs = options.settleFallbackMs || null;
   try {
     await apply(ctx);
     assert.ok(seen.subscribed, "应该订阅了总线");
@@ -130,6 +137,7 @@ async function withHarness(fn, options = {}) {
     toastDependencies.heldRetryMs = null;
     toastDependencies.heldMaxTries = null;
     toastDependencies.deferredFlushGraceMs = null;
+    toastDependencies.settleFallbackMs = null;
     // 设 TIGEXING_KEEP_LOGS=1 可以留下临时目录，查日志用。
     if (!process.env.TIGEXING_KEEP_LOGS) fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -187,6 +195,7 @@ test("Code 窗口：后端写完先等屏幕吐完，不抢在字还在蹦的时
   await withHarness(
     async ({ send, notified }) => {
       send(turnEnd("这段还在一个字一个字地蹦"));
+      send(agentSettled());
       await sleep(60);
       assert.equal(notified.length, 0, "后端写完了但屏幕还没吐完，这时候弹就是提前报完成");
       const arrived = await waitFor(() => notified.length > 0, 2000);
@@ -205,6 +214,32 @@ test("对照：普通聊天窗口不等落字，后端写完就提醒", async ()
       assert.equal(arrived, true, "普通窗口没这回事，不该被拖慢");
     },
     { prefs: { codeSettleMs: 20000 }, meta: { namespace: "home" } }
+  );
+});
+
+// 2026-12-07 实机：21:27:37 那句「首个结论回来啦」被压住后，
+// 21:30:37 撞进两节活之间的空档就补发出去了——那时活还有一半，文案也早过期三分钟。
+// turn_end 只管这一条消息写完，工具循环里每条都发；到底这一整轮停没停，看 agent_settled。
+test("Code 窗口：没等到 agent_settled 就不算收工，进度话不补发", async () => {
+  await withHarness(
+    async ({ send, notified }) => {
+      send(turnEnd("首个结论回来啦（进度）"));
+      await sleep(200);
+      assert.equal(notified.length, 0, "没 settled 就不是收工，不该把进度话发出去");
+
+      // 下一节开工：坐实上一句只是过程
+      send(turnStart());
+      send(turnEnd("真正收尾的那句"));
+      await sleep(50);
+      assert.equal(notified.length, 0, "还是要等这一轮 settled");
+
+      send(agentSettled());
+      assert.equal(await waitFor(() => notified.length > 0, 2000), true, "settled 之后要立刻补上，不能拖");
+      const text = `${notified[0].title || ""} ${notified[0].body || ""}`;
+      assert.match(text, /真正收尾/);
+      assert.doesNotMatch(text, /首个结论/);
+    },
+    { prefs: { codeSettleMs: 0 }, meta: { namespace: "code" }, heldMaxTries: 30 }
   );
 });
 
@@ -227,6 +262,31 @@ test("扣着的时候会话改了名：补发用的是新标题，不再报旧�
     assert.match(title, /改过名的会话/, "标题该用改名后的那个");
     assert.doesNotMatch(title, /暂缓提醒测试/, "不该还把旧名字报一遍");
   });
+});
+
+// session:list / session:get 都是白名单投影，连 isStreaming 都不给；
+// 唯一能看到运行时状态的是 session:context。它说还在出字，就不能拿事件里那份「没在出字」当准。
+test("宿主说还在出字：事件没报也压住，不抢着弹", async () => {
+  await withHarness(
+    async ({ send, notified }) => {
+      send(turnEnd("其实屏幕上还在一个字一个字地蹦"));
+      await sleep(200);
+      assert.equal(notified.length, 0, "宿主的权威状态说还在出字，不该弹");
+    },
+    { meta: { namespace: "home", contextStreaming: true } }
+  );
+});
+
+// 查不到不等于出了错：问不到就按原来的判据走，不能把提醒压死。
+test("session:context 问不到：照旧按事件判据发，不拖", async () => {
+  await withHarness(
+    async ({ send, notified }) => {
+      send(turnEnd("问不到也别压着"));
+      const arrived = await waitFor(() => notified.length > 0, 1500);
+      assert.equal(arrived, true, "查不到时要照常提醒");
+    },
+    { prefs: { codeSettleMs: 20000 }, meta: { namespace: "home" } }
+  );
 });
 
 test("对照：判定之后没有新动静，立刻提醒且不带久等说明", async () => {

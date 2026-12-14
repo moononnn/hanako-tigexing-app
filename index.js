@@ -55,6 +55,7 @@ import {
   PROBE_QUERY_TIMEOUT_MS
 } from './lib/session-kind.js';
 import { createSessionIdCache } from './lib/session-id-cache.js';
+import { createStreamingProbe } from './lib/session-context-probe.js';
 import { createRefineModelConfig } from './lib/refine-model.js';
 import { buildNotificationCopy, buildCasualCopy } from './lib/notification-copy.js';
 import { clipCodePoints } from './lib/text-clip.js';
@@ -81,6 +82,19 @@ const ACTIVITY_NOTIFICATION_GRACE_MS = 1500;
 // （实测：收齐到新回合开工只隔 95 毫秒），立刻弹就是提前报完成。
 // 这段时间里窗口又开工，就说明那不是收尾，补发作废——伙伴接下来自己会产出真结论。
 const DEFERRED_FLUSH_GRACE_MS = 5000;
+// 发一条完成提醒之前，整个窗口要先安静这么久。
+// Code 窗口里的活是拆成一节一节干的：说一句、调一次工具、再说一句，
+// 每两节之间都会有一次 turn_end，下一节开工前那段空档从事件上看就是「闲着」。
+// 只看「工人忙不忙」会被这种空档骗过去，把中间那句进度话当成收工弹出去
+// （2026-12-07 实机：21:27:37 那句「首个结论回来啦」一路被压，21:30:37 撞进两节中间的空档补发了，
+// 那时活还有一半，文案也早过期三分钟）。
+// 要的是「整个窗口停下来」，不是「这一轮说完」。
+// turn_end 只管这一条消息写完，工具循环里每条都发；
+// 真正「这一整轮跑完了、不会再自己接着干」是 agent_settled。
+// 所以 Code 窗口等这一轮的 agent_settled 再发，它通常比文案润色还先到，几乎不拖；
+// 宿主万一没发（异常中断、老版本），等满 SETTLE_FALLBACK_MS 照发，不把提醒压死。
+// 只对 Code 窗口要：聊天页一段话就是全部。
+const SETTLE_FALLBACK_MS = 90000;
 // 宿主把「这一轮还在流式输出」明确报出来（session_status.isStreaming）。
 // turn_end 只说明后端把这条消息写完了，界面上可能还在一个字一个字地吐：
 // 长回复渲染慢时，通知会比最后一个字还早到。
@@ -107,6 +121,8 @@ export const toastDependencies = {
   heldRetryMs: null,
   // 暂缓通知最多等几次；等超了带实情照样发，绝不丢。
   heldMaxTries: null,
+  // Code 窗口发完成提醒前的兜底等待（毫秒）。null/未设=默认 90 秒；测试可注入短值。
+  settleFallbackMs: null,
 };
 
 /**
@@ -227,6 +243,38 @@ export async function apply(ctx) {
   // 光看「暂存表里还有没有」不够——新回响要等它自己走到发送那一步才会来清表。
   const turnSeqBySession = new Map();
   let turnSeq = 0;
+  // 每个会话最后一次「有任何动静」的时刻：回合开工/收工、界面出字、后台任务、
+  // 用户发言都算。只用于诊断，不再当发提醒的门槛。
+  const lastActivityAt = new Map();
+  // 每个会话最后一次 agent_settled：宿主宣告「这一整轮跑完了」。
+  // Code 窗口靠它判「整个窗口停下」，比「安静了多少秒」准得多。
+  const lastSettledAt = new Map();
+  // 缓命发提醒前的两道判据：Code 窗口要等 agent_settled；测试可注入短兜底时长。
+  const settleFallbackMs = Number(deps.settleFallbackMs) > 0
+    ? Number(deps.settleFallbackMs)
+    : SETTLE_FALLBACK_MS;
+
+  /** 记一笔「这个会话刚动过」 */
+  function noteSessionActivity(sessionId) {
+    const sid = String(sessionId || '').trim();
+    if (sid) lastActivityAt.set(sid, Date.now());
+  }
+
+  /** 离上一次动静隔了多久；没记录过返回 Infinity（当它一直很安静） */
+  function quietFor(sessionId) {
+    const at = lastActivityAt.get(String(sessionId || '').trim()) || 0;
+    return at ? Date.now() - at : Infinity;
+  }
+
+  /**
+   * Code 窗口这一轮到底收束了没有。
+   * 收工之后拿到过 agent_settled = 真完了；一直没拿到就等兜底时长，不把提醒压死。
+   */
+  function settledAfterTurnEnd(sessionId, endedAt) {
+    if (!endedAt) return true; // 没有收工记录（异常链路），别多管
+    if ((lastSettledAt.get(String(sessionId || '').trim()) || 0) >= endedAt) return true;
+    return Date.now() - endedAt >= settleFallbackMs;
+  }
 
   /** 记下这个会话完成了一轮，返回这轮的序号 */
   function noteTurnEnd(sessionId) {
@@ -269,12 +317,17 @@ export async function apply(ctx) {
   // 但总有上限：等再久也得自己出声，不能因为对方一直排着队就永远不会弹。
   const HELD_YIELD_MAX_TRIES = 3;
 
-  function holdStaleToast({ sessionId, payload, reason, kind, turnSeq, sessionKey, sessionTitle }) {
+  function holdStaleToast({ sessionId, sessionPath, payload, reason, kind, turnSeq, sessionKey, sessionTitle, endedAt, needSettle }) {
     const previous = heldToasts.get(sessionId);
     if (previous?.timer) clearTimeout(previous.timer);
     if (previous) dbg(`暂缓的通知被后一条接替 session=${sessionId}`);
     const hold = {
       sessionId, payload, reason, kind, tries: 0, yieldTries: 0, timer: null, turnSeq: turnSeq ?? 0,
+      // 补发前还要问一次宿主「现在还在出字吗」，得留着会话路径。
+      sessionPath: String(sessionPath || ''),
+      // 补发前要不要等 agent_settled：Code 窗口要，聊天窗口不要。
+      needSettle: needSettle === true,
+      endedAt: Number(endedAt) || 0,
       // 扣着的时候会话可能改了名：记下当时用的标题，补发前换最新的。
       sessionKey, sessionTitle
     };
@@ -341,7 +394,16 @@ export async function apply(ctx) {
     const hold = heldToasts.get(sessionId);
     if (!hold) return;
     hold.tries += 1;
-    const stale = sessionBusyReason(sessionId);
+    // 「这一轮说完了」不等于「整个窗口停下了」：Code 窗口等 agent_settled。
+    let stale = sessionBusyReason(sessionId);
+    if (!stale && hold.needSettle && !settledAfterTurnEnd(sessionId, hold.endedAt)) {
+      stale = `还没等到 agent_settled（收工后 ${Math.round((Date.now() - hold.endedAt) / 1000)}s）`;
+    }
+    if (!stale && hold.sessionPath) {
+      const known = knownHostSessionId(hold.sessionPath);
+      const streaming = await probeStreaming({ sessionPath: hold.sessionPath, knownSessionId: known });
+      if (streaming === true) stale = '宿主说还在出字';
+    }
     if (stale) {
       if (hold.tries < heldMaxTries) {
         scheduleHeldRetry(sessionId);
@@ -483,6 +545,8 @@ export async function apply(ctx) {
   const config = createConfigManager({ dataDir, pluginId: APP_ID, log });
   // 分区判断：Code 页窗口的会话不在 session:list 里，只能按 id / 路径单查。
   const resolveSessionMeta = createSessionMetaResolver({ bus: ctx.bus, debug: dbg });
+  // 流式状态：我们靠事件推的那份可能漏条目，发提醒前用宿主的 session:context 再问一次。
+  const probeStreaming = createStreamingProbe({ bus: ctx.bus, debug: dbg });
   const refineModelConfig = createRefineModelConfig({ ctx, dataDir });
   const notifier = new Notifier(config.get());
   // 最近一次投递结果落在这里，设置页据此提示「现在是本体代发的」并给出修法。
@@ -608,7 +672,8 @@ export async function apply(ctx) {
       snippet: decision.snippet,
       refineText: decision.refineText,
       notice: decision.notice,
-      count: decision.count
+      count: decision.count,
+      onDebug: dbg
     });
     const sessionKey = normalizeSessionPath(decision.sessionPath);
     let sessionTitle = sessionTitlesByPath.get(sessionKey) || sessionMeta.title || await resolveSessionTitleWithRetry({
@@ -684,6 +749,22 @@ export async function apply(ctx) {
     // 这段时间里会话要是又开工，这条提醒就不能现在发——但也不能丢：
     // 每个回合都得有回响，先扣在手里，等窗口真正静下来再补。
     const stale = sessionBusyReason(decision.sessionId);
+    // Code 窗口里「这一轮说完」离「活干完」还远：
+    // 工具循环两节之间的空档从事件上看就是闲着，得等这一轮的 agent_settled。
+    const endedAt = turnEnds.get(decision.sessionId) || 0;
+    const waitingSettle = inCode && !settledAfterTurnEnd(decision.sessionId, endedAt);
+    // 事件推出来的「没在出字」可能潦了（漏一条 session_status 就会误判），
+    // 真要发了再问宿主一次；问不到照发，不因一次查询失败把提醒压死。
+    let stillStreaming = false;
+    if (!stale && !waitingSettle) {
+      const known = knownHostSessionId(decision.sessionPath);
+      stillStreaming = (await probeStreaming({
+        sessionId: decision.sessionId,
+        sessionPath: decision.sessionPath,
+        knownSessionId: known
+      })) === true;
+      if (stillStreaming) dbg(`宿主说还在出字，先压住 session=${decision.sessionId}`);
+    }
     const payload = {
       title,
       body,
@@ -692,15 +773,19 @@ export async function apply(ctx) {
       duration: cfg.toastDuration,
       style: toastStyle === 'plain' ? 'plain' : 'icon'
     };
-    if (stale) {
+    if (stale || waitingSettle || stillStreaming) {
       holdStaleToast({
         sessionId: decision.sessionId,
+        sessionPath: decision.sessionPath,
         payload,
-        reason: stale,
+        reason: stale
+          || (stillStreaming ? '宿主说还在出字' : `还没等到 agent_settled（收工后 ${Math.round((Date.now() - endedAt) / 1000)}s）`),
         kind: decision.kind,
         turnSeq: decision.turnSeq,
         sessionKey,
-        sessionTitle
+        sessionTitle,
+        endedAt,
+        needSettle: Boolean(waitingSettle)
       });
       return;
     }
@@ -1144,7 +1229,8 @@ export async function apply(ctx) {
       agentName: displayName,
       snippet,
       refineText: fullText,
-      mode
+      mode,
+      onDebug: dbg
     });
     if (copy.refineError) {
       dbg('闲聊文案润色失败，回退规则版：' + (copy.refineError?.message || copy.refineError));
@@ -1290,7 +1376,13 @@ export async function apply(ctx) {
       try {
         const et = event?.type || '?';
         if (!isDebugNoisyEvent(et)) dbg(`事件 ${et}`);
+        // 宿主不往 App 的订阅流里推那份绿点状态：session_list_status 收不到，
+        // session_index_row_changed / studio_session_list_changed 只带 type 和 sessionId。
+        // 2026-12-08 实测确认过一次，所以这里不留探针，busy 判断继续用下面自己的事件记录。
         stateProbe?.record(event, sessionPath);
+
+        // 这个会话刚动过：完成提醒得等整个窗口安静下来才发，停下之前不算完工。
+        noteSessionActivity(sessionIdFromPath(sessionPath) || event?.sessionId || '');
 
         // 界面还在出字：turn_end 先到、渲染后到，这个状态才代表窗口真的还动。
         // 只记状态，不 return：下面 parseSessionAbort 还要拿这个事件做异常兜底。
@@ -1416,6 +1508,9 @@ export async function apply(ctx) {
               dbg(`会话关闭，清空后台任务计数 session=${closedSid}`);
             }
             deferredTurns.forget(closedSid);
+            // 动静时刻跟着会话走：同名会话重建时不能继承上一轮的「刚动过」。
+            lastActivityAt.delete(closedSid);
+            lastSettledAt.delete(closedSid);
             dropHeldToast(closedSid, '会话关闭');
             cancelPendingFlush(closedSid, '会话关闭');
             waitDebt.forget(closedSid);
@@ -1501,6 +1596,26 @@ export async function apply(ctx) {
             if (waitDebt.has(sid)) {
               waitDebt.clear(sid);
               dbg(`叫醒已投递，清账 session=${sid}`);
+            }
+          }
+          return;
+        }
+
+        // 宿主宣告这一整轮真跑完了：工具循环走完、不会再自己接着干。
+        // Code 窗口的完成提醒拿它当「整个窗口停下」的判据，而不是猜「安静了多少秒」。
+        if (et === 'agent_settled') {
+          const sid = sessionIdFromPath(sessionPath) || String(event?.sessionId || '');
+          if (sid) {
+            lastSettledAt.set(sid, Date.now());
+            dbg(`这一轮 settled session=${sid}`);
+            // 正等着它的那条现在就放，不必再等下一次回看。
+            const hold = heldToasts.get(sid);
+            if (hold && hold.needSettle) {
+              if (hold.timer) {
+                clearTimeout(hold.timer);
+                hold.timer = null;
+              }
+              void releaseHeldToast(sid).catch((error) => dbg('settled 之后补发失败：' + (error?.message || error)));
             }
           }
           return;

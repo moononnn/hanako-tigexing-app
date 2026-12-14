@@ -54,7 +54,9 @@ test('美化空正文时只重试一次，追加思考预算与等待时间', as
   });
   assert.equal(copy.refined, true);
   assert.equal(calls.length, 2);
-  assert.equal(calls[0].maxTokens, 1500);
+  // 2026-12-08：第一次也给完整的输出额度。实测 1500 被思考吃光，
+  // 有输出却解析不成，白跑一次 15 秒又重试 17 秒。
+  assert.equal(calls[0].maxTokens, 6000);
   assert.equal(calls[1].maxTokens, 6000);
   assert.equal(calls[0].timeoutMs, 20000);
   assert.equal(calls[1].timeoutMs, 30000);
