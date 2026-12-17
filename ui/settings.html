@@ -105,6 +105,9 @@
   button:active { transform: scale(.97); }
   button.primary { background: var(--accent); border-color: var(--accent); color: #FBFFFC; width: 100%; padding: 12px; font-size: 15px; letter-spacing: 2px; }
   button.primary:hover { background: var(--accent-deep); border-color: var(--accent-deep); color: #FBFFFC; }
+  #btn-jump-patch-install { background: var(--accent); border-color: var(--accent); color: #FBFFFC; min-width: 140px; }
+  #btn-jump-patch-install:hover { background: var(--accent-deep); border-color: var(--accent-deep); color: #FBFFFC; }
+  #btn-jump-patch-install[hidden], #btn-jump-patch-uninstall[hidden] { display: none; }
   .btn-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .seg { display: flex; flex-direction: column; gap: 5px; }
   .mode-block { margin-bottom: 14px; }
@@ -910,6 +913,17 @@
     <p>版本号、检查更新、反馈入口。用着不对劲时，从这里把问题递过来。</p>
   </div>
 
+  <div class="card" id="jump-patch-card">
+    <h2>点通知跳会话</h2>
+    <div class="hint" style="margin-bottom:10px">给 Hana 装一个小补丁：点了提个醒的通知，不管当时停在哪个页面、提个醒页面开没开，都能直接跳回那条会话，并留在你原来的页面上。装完要<b>完全退出 Hana 再启动</b>才生效（连托盘一起退）；Hana 每次升级会换新的渲染器目录，补丁会失效，到时候回来再按一次就行。</div>
+    <div class="btn-row" style="align-items:center;gap:10px">
+      <button type="button" id="btn-jump-patch-install">装上补丁</button>
+      <button type="button" id="btn-jump-patch-uninstall">卸掉补丁</button>
+      <span class="hint" id="jump-patch-status" style="margin:0"></span>
+    </div>
+    <div class="hint" id="jump-patch-result" style="margin-top:8px"></div>
+  </div>
+
   <div class="card support-card">
     <div class="support-head">
       <div>
@@ -1639,6 +1653,64 @@ function boot() {
       window.addEventListener("focus", poll);
     } catch (e) { /* 忽略 */ }
     setInterval(poll, 1200);
+  })();
+
+  // ── 宿主跳转补丁：一键装上/卸掉（调后端跑安装脚本）──
+  (function bindJumpPatchCard() {
+    var btnInstall = document.getElementById("btn-jump-patch-install");
+    var btnUninstall = document.getElementById("btn-jump-patch-uninstall");
+    var statusEl = document.getElementById("jump-patch-status");
+    var resultEl = document.getElementById("jump-patch-result");
+    if (!btnInstall || !statusEl) return;
+    function paint(st) {
+      var installed = !!(st && st.installed);
+      statusEl.textContent = installed
+        ? ("已装上（Hana " + (st.version || "?") + "）")
+        : (st && st.ok ? "还没装" : "查不到状态");
+      btnInstall.hidden = installed;
+      btnUninstall.hidden = !installed;
+      if (installed) {
+        resultEl.textContent = "已装上：完全退出 Hana（连托盘一起退）再启动一次生效；每次 Hana 升级后这里会变回「还没装」，到时再点一次就行。";
+      } else if (resultEl.textContent.indexOf("已装上") === 0 || resultEl.textContent.indexOf("已生效") === 0) {
+        resultEl.textContent = "";
+      }
+    }
+    function refresh() {
+      return api("/api/jump-patch/status").then(function (r) {
+        if (!r || !r.ok) {
+          statusEl.textContent = "查不到状态";
+          resultEl.textContent = (r && r.error) || "";
+          return;
+        }
+        paint(r);
+      }).catch(function () { statusEl.textContent = "查不到状态"; });
+    }
+    function act(action) {
+      btnInstall.disabled = true; btnUninstall.disabled = true;
+      resultEl.textContent = action === "install" ? "正在装…" : "正在卸…";
+      return api("/api/jump-patch/" + action, { method: "POST" }).then(function (r) {
+        btnInstall.disabled = false; btnUninstall.disabled = false;
+        if (!r || !r.ok) {
+          resultEl.textContent = "没成：" + ((r && r.error) || "未知原因");
+          return refresh();
+        }
+        return refresh().then(function () {
+          if (action === "install") {
+            resultEl.textContent = r.installed
+              ? "装好了：完全退出 Hana（连托盘一起退）再启动一次就生效。"
+              : "脚本跑完了但没装全，可能这一版 Hana 界面改过了。";
+          } else {
+            resultEl.textContent = r.installed ? "没卸干净，可以再试一次。" : "卸掉了，同样要完全退出 Hana 再启动一次才算。";
+          }
+        });
+      }).catch(function (e) {
+        btnInstall.disabled = false; btnUninstall.disabled = false;
+        resultEl.textContent = "请求失败：" + ((e && e.message) || e);
+      });
+    }
+    btnInstall.addEventListener("click", function () { act("install"); });
+    btnUninstall.addEventListener("click", function () { act("uninstall"); });
+    refresh();
   })();
 
   function bind(id, evt, fn) {

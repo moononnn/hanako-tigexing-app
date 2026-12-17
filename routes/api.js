@@ -32,6 +32,7 @@ import { CASUAL_MARKER } from "../lib/casual-notify.js";
 import { createRefineModelConfig } from "../lib/refine-model.js";
 import { UpdateChecker } from "../lib/update-checker/index.js";
 import { Feedback } from "../lib/feedback/index.js";
+import { runJumpPatch } from "../lib/jump-patch.js";
 // 副作用导入：让服务端能生成积木 UI 的 HTML；浏览器端会在页面脚本里再执行一份。
 import "../lib/update-checker/ui/update-checker.js";
 import "../lib/feedback/ui/feedback.js";
@@ -293,6 +294,16 @@ export default function (app, ctx) {
     log?.info?.("[提个醒] 跳转诊断 " + String(body?.stage || "?") + " | " + String(body?.detail || "").slice(0, 300));
     return c.json({ ok: true });
   });
+
+  // ── 宿主跳转补丁：一键装上/卸掉（点通知跳会话，需要重启 Hana 生效；Hana 升级后要重装）──
+  const runJumpPatchAction = async (action) => {
+    const result = await runJumpPatch({ appRoot: APP_ROOT, hanaHome: HANA_HOME, action });
+    log?.info?.("[提个醒] 宿主跳转补丁 " + action + " ok=" + result.ok + " installed=" + result.installed + (result.error ? " error=" + result.error : ""));
+    return result;
+  };
+  app.get("/api/jump-patch/status", async (c) => c.json(await runJumpPatchAction("status")));
+  app.post("/api/jump-patch/install", async (c) => c.json(await runJumpPatchAction("install")));
+  app.post("/api/jump-patch/uninstall", async (c) => c.json(await runJumpPatchAction("uninstall")));
 
   // 设置页顶部横幅用：最近一次通知是走自己的外壳（带头像），还是被宿主接管了，
   // 以及该让人去哪里修。只读，不做任何改动。
