@@ -567,9 +567,9 @@ export async function apply(ctx) {
   const toastStatusFile = toastStatusFilePath(dataDir);
 
   // ── 弹窗：两条腿 ──
-  async function deliverNotification({ title, body, icon, sound, duration, style }) {
+  async function deliverNotification({ title, body, icon, sound, duration, style, sessionId, sessionPath, agentId }) {
     return deliverToast({
-      pluginDir: INSTALL_DIR, title, message: body, style, icon, sound, duration, log,
+      pluginDir: INSTALL_DIR, title, message: body, style, icon, sound, duration, sessionId, sessionPath, agentId, log,
       statusFile: toastStatusFile
     }, (input) => ctx.notifications.show(input), { ...deps.dependencies, debug: dbg });
   }
@@ -666,6 +666,10 @@ export async function apply(ctx) {
       if (!retried.empty) sessionMeta = retried;
     }
     rememberSessionMeta(decision.sessionPath, sessionMeta);
+    // 点通知跳回来要用宿主的 sess_xxx：事件里的 decision.sessionId 是会话文件名，
+    // 拿文件名去 hana.sessions.focus 会被宿主拒（"The requested session does not exist."）。
+    // 分区查询回包里带的就是真 id，缓存里翻不到时再用已经记下的那个。
+    const hostSessionId = String(sessionMeta.sessionId || knownHostSessionId(decision.sessionPath) || '').trim();
     const sessionNamespace = sessionMeta.namespace;
     const inCode = isCodeSession(sessionNamespace);
     const styleId = pickStyleId({
@@ -785,7 +789,12 @@ export async function apply(ctx) {
       icon: avatar || undefined,
       sound,
       duration: cfg.toastDuration,
-      style: toastStyle === 'plain' ? 'plain' : 'icon'
+      style: toastStyle === 'plain' ? 'plain' : 'icon',
+      // 点通知要跳回的会话 id（宿主 sess_xxx）。拿不到就不带，点了仍是原行为。
+      sessionId: hostSessionId || undefined,
+      // 宿主侧接收器（本机补丁）直接调导航器要用会话路径和伙伴，一起带过去。
+      sessionPath: decision.sessionPath || undefined,
+      agentId: decision.agentId || undefined
     };
     if (stale || waitingSettle || stillStreaming) {
       holdStaleToast({
@@ -809,6 +818,7 @@ export async function apply(ctx) {
     const yielded = dropHeldToast(decision.sessionId, '有更新的回响了');
     let via = 'failed';
     try {
+      // 会话 id 已经在 payload 里（宿主 sess_xxx）：点这条通知才能跳回它说的那一页。
       via = await notify(payload);
     } catch (error) {
       // 投递自己抛异常也要算「没送出去」：不然让位的旧提醒再也回不来，两个一起消失。

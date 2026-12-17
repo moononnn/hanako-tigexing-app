@@ -29,5 +29,17 @@ test("系统通知时长：Node 只允许把 long 传给 PowerShell", () => {
 test("系统通知时长：PowerShell 将 long 写入 toast duration 属性", () => {
   assert.match(NOTIFY_PS1, /TXS_DURATION/);
   assert.match(NOTIFY_PS1, /duration='long'/);
-  assert.match(NOTIFY_PS1, /<toast\$durationAttr>/);
+  assert.match(NOTIFY_PS1, /<toast\$durationAttr\$activationAttr>/);
+});
+
+test("点通知跳会话：会话号经环境变量写成协议激活，页面再用 focus 落地", () => {
+  assert.match(TOAST, /TXS_SESSION_ID: sessionId \? String\(sessionId\) : ""/);
+  assert.match(NOTIFY_PS1, /TXS_SESSION_ID/);
+  assert.match(NOTIFY_PS1, /activationType='protocol'/);
+  assert.match(NOTIFY_PS1, /tigexing:\/\/session\//);
+  // 没有会话号时必须退回原来的行为，不能给试听、测试通知也挂上激活
+  assert.match(NOTIFY_PS1, /if \(\$sid\) \{/);
+  // 桥脚本被点起来后落盘，页面轮询到就跳
+  assert.match(ROUTE, /\/api\/pending-open/);
+  assert.match(ROUTE, /hana\.sessions/);
 });

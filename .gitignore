@@ -9,6 +9,7 @@ _tmp*/
 data/
 data.json
 preferences.json
+runtime/
 *.log
 *.dat
 *.corrupt-*

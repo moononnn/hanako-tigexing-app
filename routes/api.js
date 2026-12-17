@@ -257,6 +257,43 @@ export default function (app, ctx) {
   // 页面「关于」卡片用：当前版本号（从安装目录的 manifest 读）
   app.get("/api/version", (c) => c.json({ ok: true, version: currentVersion }));
 
+  // 点通知跳会话：桥脚本（lib/open-bridge.ps1）被协议拉起后把会话号写进 runtime/。
+  // 页面轮询这里取，拿到的 ts 比上一次新就调 hana.sessions.focus 跳过去。
+  // 不删文件、不做 ack：多个页面同时在跑时各取各的，各自用 ts 去重。
+  const pendingOpenFile = path.join(APP_ROOT, "runtime", "pending-open.json");
+  // 临时诊断：前几次查询记一笔，确认页面轮询到底有没有跑起来。稳定后删掉。
+  let pendingOpenHits = 0;
+  app.get("/api/pending-open", async (c) => {
+    if (pendingOpenHits < 5) {
+      pendingOpenHits += 1;
+      log?.info?.("[提个醒] pending-open 第 " + pendingOpenHits + " 次查询");
+    }
+    const raw = await readFileText(pendingOpenFile);
+    if (!raw) return c.json({ ok: true, sessionId: null, ts: 0 });
+    try {
+      const data = JSON.parse(raw);
+      const ts = Number(data?.ts) || 0;
+      const sessionId = typeof data?.sessionId === "string" ? data.sessionId.trim() : "";
+      // 宿主侧接收器直调导航器时要用：会话路径与伙伴 id。
+      const sessionPath = typeof data?.sessionPath === "string" ? data.sessionPath.trim() : "";
+      const agentId = typeof data?.agentId === "string" ? data.agentId.trim() : "";
+      // 超过 10 分钟的待办不再跳：关了页面很久以后再打开，不该突然蹦到一条旧会话。
+      if (!sessionId || !ts || Date.now() - ts > 10 * 60 * 1000) {
+        return c.json({ ok: true, sessionId: null, ts: 0 });
+      }
+      return c.json({ ok: true, sessionId, sessionPath, agentId, ts });
+    } catch {
+      return c.json({ ok: true, sessionId: null, ts: 0 });
+    }
+  });
+
+  // 临时诊断：页面把跳转各阶段的结局打到这里，落进宿主日志。稳定后删掉。
+  app.post("/api/jump-log", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    log?.info?.("[提个醒] 跳转诊断 " + String(body?.stage || "?") + " | " + String(body?.detail || "").slice(0, 300));
+    return c.json({ ok: true });
+  });
+
   // 设置页顶部横幅用：最近一次通知是走自己的外壳（带头像），还是被宿主接管了，
   // 以及该让人去哪里修。只读，不做任何改动。
   app.get("/api/toast-status", (c) => {

@@ -1570,6 +1570,77 @@ function boot() {
     });
   }
 
+  // ── 点通知跳会话 ──
+  // 通知带 tigexing://session/<id> 激活，桥脚本把它落到 runtime/pending-open.json；
+  // 这里轮询取，拿到就借宿主的 hana.sessions.focus 跳过去。
+  // 页面切走不卸载（实测过），所以开着一次就一直能接。重启 Hana 后没打开过就接不到，
+  // 那种时候只能等下次进来再补。
+  (function bindNotificationJump() {
+    var bootAt = Date.now();
+    var lastTs = 0;
+    var busy = false;
+    var sdkPromise = null;
+    // 跳转出错时看不見控制台，给它一条能落到宿主日志的线；诊断本身不许影响主流程。
+    function trace(stage, detail) {
+      try {
+        window.hana.api.fetch("api/jump-log", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ stage: stage, detail: String(detail || "").slice(0, 300) })
+        }).catch(function () { });
+      } catch (e) { /* 忽略 */ }
+    }
+    function loadSdk() {
+      if (!sdkPromise) {
+        // 宿主不在页面里注入 sessions：那份在 app-sdk.js（ESM）里，用动态 import 拿，
+        // 不用把整页改成 type="module"。
+        sdkPromise = import("./assets/app-sdk.js")
+          .then(function (m) { return m.hana; })
+          .catch(function (e) { trace("sdk-load-failed", e && e.message || e); throw e; });
+      }
+      return sdkPromise;
+    }
+    function focusSession(sid) {
+      trace("focus-start", sid);
+      loadSdk().then(function (sdk) {
+        trace("sdk-loaded", sdk && sdk.sessions ? Object.keys(sdk.sessions).join(",") : "no-sessions");
+        if (!sdk || !sdk.sessions || typeof sdk.sessions.focus !== "function") {
+          trace("no-focus-api", "");
+          return;
+        }
+        trace("focus-called", sid);
+        return sdk.sessions.focus({ sessionId: sid }).then(function (r) {
+          trace("focus-ok", sid + " " + JSON.stringify(r || {}).slice(0, 160));
+        });
+      }).catch(function (e) {
+        trace("focus-failed", e && e.message || e);
+        console.warn("[提个醒] 跳会话失败：" + (e && e.message ? e.message : e));
+      });
+    }
+    function poll() {
+      if (busy) return;
+      busy = true;
+      api("/api/pending-open").then(function (r) {
+        var ts = Number(r && r.ts) || 0;
+        var sid = r && r.sessionId;
+        if (!sid || !ts || ts <= lastTs) return;
+        // 页面刚打开时，很久以前的点击不跳（那是上一次留下的）；三十秒以内的当成刚点的。
+        if (lastTs === 0 && ts < bootAt - 30000) { lastTs = ts; return; }
+        lastTs = ts;
+        focusSession(sid);
+      }).catch(function () { /* 一遍失败不影响下一遍 */ }).then(function () { busy = false; });
+    }
+    // 后台标签页的定时器会被浏览器节流（藏起来时可能一分钟才跑一次）。
+    // 窗口一回到可见状态立刻问一次，点完通知马上就能接上。
+    try {
+      document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) poll();
+      });
+      window.addEventListener("focus", poll);
+    } catch (e) { /* 忽略 */ }
+    setInterval(poll, 1200);
+  })();
+
   function bind(id, evt, fn) {
     var el = document.getElementById(id);
     if (el) el.addEventListener(evt, fn);

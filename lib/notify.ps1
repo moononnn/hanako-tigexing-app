@@ -151,6 +151,31 @@ if (Test-Path $appIcon) {
     Remove-ItemProperty -Path $regPath -Name "IconUri" -ErrorAction SilentlyContinue
 }
 
+# ── 协议注册：点通知跳回对应会话 ──
+# 跟 AUMID 一样每次运行都重写：装过目录搬家、换机器以后，旧命令会指着已经不存在的路径。
+# 桥脚本跟本文件同目录，不存在就整段跳过（旧版安装包没带它时不变回原来的行为）。
+$protoRoot = "HKCU:\SOFTWARE\Classes\tigexing"
+$bridge = Join-Path $PSScriptRoot "open-bridge.ps1"
+if (Test-Path $bridge) {
+    if (-not (Test-Path $protoRoot)) { New-Item -Path $protoRoot -Force | Out-Null }
+    New-ItemProperty -Path $protoRoot -Name "URL Protocol" -Value "" -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $protoRoot -Name "FriendlyTypeName" -Value "提个醒会话跳转" -PropertyType String -Force | Out-Null
+    $protoCmd = Join-Path $protoRoot "shell\open\command"
+    if (-not (Test-Path $protoCmd)) { New-Item -Path $protoCmd -Force | Out-Null }
+    # 优先走 wscript 包装：协议直接拉 powershell.exe 时，即使 -WindowStyle Hidden
+    # 也会闪一下黑框（系统 ShellExecute 会新建控制台）。wscript 是 GUI 宿主，不建窗口。
+    $launcher = Join-Path $PSScriptRoot "launch-bridge.vbs"
+    if (Test-Path $launcher) {
+        $wscriptExe = Join-Path ([Environment]::GetFolderPath("Windows")) "System32\wscript.exe"
+        $cmdLine = '"' + $wscriptExe + '" //nologo "' + $launcher + '" "%1"'
+    } else {
+        $psExe = Join-Path $PSHOME "powershell.exe"
+        if (-not (Test-Path $psExe)) { $psExe = "powershell.exe" }
+        $cmdLine = '"' + $psExe + '" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $bridge + '" "%1"'
+    }
+    New-ItemProperty -Path $protoCmd -Name "(default)" -Value $cmdLine -PropertyType String -Force | Out-Null
+}
+
 # ── 发送 toast ──
 # 只注册不发送：启动预热跑这一遍，别等第一条通知才撞上最容易失败的首次注册。
 if ($RegisterOnly) {
@@ -167,6 +192,21 @@ $dur = [Environment]::GetEnvironmentVariable("TXS_DURATION", "Process")
 $t2 = [System.Security.SecurityElement]::Escape([string]$t)
 $m2 = [System.Security.SecurityElement]::Escape([string]$m)
 $durationAttr = if ($dur -eq "long") { " duration='long'" } else { "" }
+# 点一下跳到哪条会话。带会话号就走协议激活，桥接脚本落个待办交给 Hana 自己的页面。
+# 没有会话号（试听、测试通知）就不带激活属性，点了仍是原来的行为。
+$sid = [Environment]::GetEnvironmentVariable("TXS_SESSION_ID", "Process")
+$activationAttr = ""
+if ($sid) {
+    $launchUrl = "tigexing://session/" + [System.Uri]::EscapeDataString([string]$sid)
+    $sp = [Environment]::GetEnvironmentVariable("TXS_SESSION_PATH", "Process")
+    $sa = [Environment]::GetEnvironmentVariable("TXS_AGENT_ID", "Process")
+    $qs = @()
+    if ($sp) { $qs += "p=" + [System.Uri]::EscapeDataString([string]$sp) }
+    if ($sa) { $qs += "a=" + [System.Uri]::EscapeDataString([string]$sa) }
+    if ($qs.Count -gt 0) { $launchUrl += "?" + ($qs -join "&") }
+    $launchSafe = [System.Security.SecurityElement]::Escape($launchUrl)
+    $activationAttr = " activationType='protocol' launch='$launchSafe'"
+}
 
 # 头像（appLogoOverride）：优先 TXS_ICON（助手头像），回退插件图标，plain 时纯文本
 $img = ""
@@ -199,7 +239,7 @@ if ($sd -eq "silent") {
 }
 
 $xml = [Windows.Data.Xml.Dom.XmlDocument]::new()
-$xml.LoadXml("<toast$durationAttr><visual><binding template='ToastGeneric'>$img<text>$t2</text><text>$m2</text></binding></visual>$audioTag</toast>")
+$xml.LoadXml("<toast$durationAttr$activationAttr><visual><binding template='ToastGeneric'>$img<text>$t2</text><text>$m2</text></binding></visual>$audioTag</toast>")
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AUMID)
 # ToastNotifier.Setting 在部分 Windows 环境读不到（投影成 null，如 Server SKU）。
