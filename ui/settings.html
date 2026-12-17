@@ -108,7 +108,31 @@
   #btn-jump-patch-install { background: var(--accent); border-color: var(--accent); color: #FBFFFC; min-width: 140px; }
   #btn-jump-patch-install:hover { background: var(--accent-deep); border-color: var(--accent-deep); color: #FBFFFC; }
   #btn-jump-patch-install[hidden], #btn-jump-patch-uninstall[hidden] { display: none; }
+  /* 点通知跳会话：首屏顶部入口卡。字少、有图标和状态徽章，未装时整卡高亮 */
+  #jump-patch-card { padding: 16px 18px 14px; }
   #jump-patch-card.needs-patch { border-color: rgba(93,174,142,.55); background: var(--accent-soft); }
+  .jump-patch-head { display: flex; align-items: center; gap: 12px; }
+  .jump-patch-icon {
+    width: 42px; height: 42px; flex: 0 0 auto; border-radius: 13px;
+    background: var(--accent-soft); color: var(--accent-deep);
+    display: grid; place-items: center;
+  }
+  #jump-patch-card.needs-patch .jump-patch-icon { background: #fff; }
+  .jump-patch-titles { min-width: 0; flex: 1; }
+  .jump-patch-titles h2 { margin-bottom: 2px; font-size: 17px; }
+  .jump-patch-titles h2::before { display: none; }
+  .jump-patch-one { font-size: 13.5px; color: var(--ink-soft); line-height: 1.6; font-family: "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; }
+  .jump-patch-badge {
+    flex: 0 0 auto; white-space: nowrap; border-radius: 999px; padding: 3px 11px;
+    font-size: 12.5px; font-weight: 600; font-family: "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    background: var(--accent); color: #FBFFFC;
+  }
+  .jump-patch-badge.is-off { background: #fff; color: var(--warn); border: 1px solid rgba(167,121,71,.4); }
+  .jump-patch-badge:empty { display: none; }
+  .jump-patch-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 13px; }
+  .jump-patch-meta { font-size: 12.5px; color: var(--ink-soft); font-family: "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; }
+  #jump-patch-result { margin-top: 8px; font-size: 12.5px; }
+  #jump-patch-result:empty { display: none; }
   .btn-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .seg { display: flex; flex-direction: column; gap: 5px; }
   .mode-block { margin-bottom: 14px; }
@@ -707,14 +731,22 @@
   </div>
 
   <div class="card" id="jump-patch-card">
-    <h2>点通知跳会话</h2>
-    <div class="hint" style="margin-bottom:10px">给 Hana 装一个小补丁：点了提个醒的通知，不管当时停在哪个页面、提个醒页面开没开，都能直接跳回那条会话，并留在你原来的页面上。装完要<b>完全退出 Hana 再启动</b>才生效（连托盘一起退）；Hana 每次升级会换新的渲染器目录，补丁会失效，到时候回来再按一次就行。</div>
-    <div class="btn-row" style="align-items:center;gap:10px">
+    <div class="jump-patch-head">
+      <div class="jump-patch-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5h5v5"/><path d="M19 5l-8 8"/><path d="M11 5H8a3 3 0 0 0-3 3v8a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-3"/></svg>
+      </div>
+      <div class="jump-patch-titles">
+        <h2>点通知跳会话</h2>
+        <p class="jump-patch-one">点了提个醒的通知，直接跳回那条会话</p>
+      </div>
+      <span class="jump-patch-badge" id="jump-patch-badge"></span>
+    </div>
+    <div class="jump-patch-actions">
       <button type="button" id="btn-jump-patch-install">装上补丁</button>
       <button type="button" id="btn-jump-patch-uninstall">卸掉补丁</button>
-      <span class="hint" id="jump-patch-status" style="margin:0"></span>
+      <span class="jump-patch-meta" id="jump-patch-status"></span>
     </div>
-    <div class="hint" id="jump-patch-result" style="margin-top:8px"></div>
+    <div class="hint" id="jump-patch-result"></div>
   </div>
 
   <div class="card" style="border-color:var(--warn);background:var(--warn-soft)">
@@ -1661,19 +1693,24 @@ function boot() {
     var btnInstall = document.getElementById("btn-jump-patch-install");
     var btnUninstall = document.getElementById("btn-jump-patch-uninstall");
     var statusEl = document.getElementById("jump-patch-status");
+    var badgeEl = document.getElementById("jump-patch-badge");
     var resultEl = document.getElementById("jump-patch-result");
     var card = document.getElementById("jump-patch-card");
     if (!btnInstall || !statusEl) return;
+    function paintBadge(text, off) {
+      if (!badgeEl) return;
+      badgeEl.textContent = text;
+      badgeEl.classList.toggle("is-off", !!off);
+    }
     function paint(st) {
       var installed = !!(st && st.installed);
-      statusEl.textContent = installed
-        ? ("已装上（Hana " + (st.version || "?") + "）")
-        : (st && st.ok ? "还没装" : "查不到状态");
+      paintBadge(installed ? "已装上" : (st && st.ok ? "还没装" : "查不到状态"), !installed);
+      statusEl.textContent = installed ? ("Hana " + (st.version || "?")) : "";
       if (card) card.classList.toggle("needs-patch", !installed);
       btnInstall.hidden = installed;
       btnUninstall.hidden = !installed;
       if (installed) {
-        resultEl.textContent = "已装上：完全退出 Hana（连托盘一起退）再启动一次生效；每次 Hana 升级后这里会变回「还没装」，到时再点一次就行。";
+        resultEl.textContent = "已装上。Hana 升级后这里会变回「还没装」，到时再点一次就行。";
       } else if (resultEl.textContent.indexOf("已装上") === 0 || resultEl.textContent.indexOf("已生效") === 0) {
         resultEl.textContent = "";
       }
@@ -1681,12 +1718,12 @@ function boot() {
     function refresh() {
       return api("/api/jump-patch/status").then(function (r) {
         if (!r || !r.ok) {
-          statusEl.textContent = "查不到状态";
+          paintBadge("查不到状态", true);
           resultEl.textContent = (r && r.error) || "";
           return;
         }
         paint(r);
-      }).catch(function () { statusEl.textContent = "查不到状态"; });
+      }).catch(function () { paintBadge("查不到状态", true); });
     }
     function act(action) {
       btnInstall.disabled = true; btnUninstall.disabled = true;
