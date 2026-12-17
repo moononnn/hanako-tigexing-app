@@ -42,9 +42,24 @@ if (-not $sid) {
 # （实测返回 False 也不报错，窗口纹丝不动），要先敲一下 Alt 键拿到输入权再设前台。
 function Show-HanaWindow {
     try {
-        $proc = Get-Process -Name "HanaAgent", "Hana" -ErrorAction SilentlyContinue |
-            Where-Object { $_.MainWindowHandle -and $_.MainWindowHandle -ne [IntPtr]::Zero } |
-            Select-Object -First 1
+        $windows = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -and $_.MainWindowHandle -ne [IntPtr]::Zero })
+        $proc = $null
+        # 国际版进程名是 HanaAgent / Hana；CN 版 exe 名是「小花助手」。别写死一种进程名。
+        foreach ($p in $windows) {
+            if ($p.ProcessName -in @("HanaAgent", "Hana", "小花助手")) { $proc = $p; break }
+        }
+        if (-not $proc) {
+            foreach ($p in $windows) {
+                $exePath = $null
+                try { $exePath = $p.Path } catch { }
+                if ($exePath -and $exePath -match "(?i)Hana") { $proc = $p; break }
+            }
+        }
+        if (-not $proc) {
+            foreach ($p in $windows) {
+                if ($p.MainWindowTitle -match "(?i)HanaAgent") { $proc = $p; break }
+            }
+        }
         if (-not $proc) { return }
         if (-not ("TigexingWin" -as [type])) {
             Add-Type -TypeDefinition @'
