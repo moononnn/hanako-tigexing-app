@@ -108,6 +108,7 @@
   #btn-jump-patch-install { background: var(--accent); border-color: var(--accent); color: #FBFFFC; min-width: 140px; }
   #btn-jump-patch-install:hover { background: var(--accent-deep); border-color: var(--accent-deep); color: #FBFFFC; }
   #btn-jump-patch-install[hidden], #btn-jump-patch-uninstall[hidden] { display: none; }
+  #jump-patch-card.needs-patch { border-color: rgba(93,174,142,.55); background: var(--accent-soft); }
   .btn-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .seg { display: flex; flex-direction: column; gap: 5px; }
   .mode-block { margin-bottom: 14px; }
@@ -705,6 +706,17 @@
     <p>什么时候弹、弹多久。聊天回复、闲聊、断联、计划任务、巡检各走各的档位，互不影响。</p>
   </div>
 
+  <div class="card" id="jump-patch-card">
+    <h2>点通知跳会话</h2>
+    <div class="hint" style="margin-bottom:10px">给 Hana 装一个小补丁：点了提个醒的通知，不管当时停在哪个页面、提个醒页面开没开，都能直接跳回那条会话，并留在你原来的页面上。装完要<b>完全退出 Hana 再启动</b>才生效（连托盘一起退）；Hana 每次升级会换新的渲染器目录，补丁会失效，到时候回来再按一次就行。</div>
+    <div class="btn-row" style="align-items:center;gap:10px">
+      <button type="button" id="btn-jump-patch-install">装上补丁</button>
+      <button type="button" id="btn-jump-patch-uninstall">卸掉补丁</button>
+      <span class="hint" id="jump-patch-status" style="margin:0"></span>
+    </div>
+    <div class="hint" id="jump-patch-result" style="margin-top:8px"></div>
+  </div>
+
   <div class="card" style="border-color:var(--warn);background:var(--warn-soft)">
     <h2>小提示</h2>
     <div class="hint">提个醒现在接管 <b>聊天回复、闲聊窗口消息、模型异常中断、计划任务和巡检完成</b>五类提醒。为避免聊天回复双弹，可以把 Hana 设置里「聊天回复完成」那条原版通知设为「从不」。计划任务和巡检都会留一点时间识别 Hana 原版通知；检测到同一活动已有原版通知时，提个醒就跳过补弹。</div>
@@ -911,17 +923,6 @@
   <div class="pane-lead">
     <h1>关于</h1>
     <p>版本号、检查更新、反馈入口。用着不对劲时，从这里把问题递过来。</p>
-  </div>
-
-  <div class="card" id="jump-patch-card">
-    <h2>点通知跳会话</h2>
-    <div class="hint" style="margin-bottom:10px">给 Hana 装一个小补丁：点了提个醒的通知，不管当时停在哪个页面、提个醒页面开没开，都能直接跳回那条会话，并留在你原来的页面上。装完要<b>完全退出 Hana 再启动</b>才生效（连托盘一起退）；Hana 每次升级会换新的渲染器目录，补丁会失效，到时候回来再按一次就行。</div>
-    <div class="btn-row" style="align-items:center;gap:10px">
-      <button type="button" id="btn-jump-patch-install">装上补丁</button>
-      <button type="button" id="btn-jump-patch-uninstall">卸掉补丁</button>
-      <span class="hint" id="jump-patch-status" style="margin:0"></span>
-    </div>
-    <div class="hint" id="jump-patch-result" style="margin-top:8px"></div>
   </div>
 
   <div class="card support-card">
@@ -1661,12 +1662,14 @@ function boot() {
     var btnUninstall = document.getElementById("btn-jump-patch-uninstall");
     var statusEl = document.getElementById("jump-patch-status");
     var resultEl = document.getElementById("jump-patch-result");
+    var card = document.getElementById("jump-patch-card");
     if (!btnInstall || !statusEl) return;
     function paint(st) {
       var installed = !!(st && st.installed);
       statusEl.textContent = installed
         ? ("已装上（Hana " + (st.version || "?") + "）")
         : (st && st.ok ? "还没装" : "查不到状态");
+      if (card) card.classList.toggle("needs-patch", !installed);
       btnInstall.hidden = installed;
       btnUninstall.hidden = !installed;
       if (installed) {
