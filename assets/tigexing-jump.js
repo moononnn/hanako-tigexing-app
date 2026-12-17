@@ -15,6 +15,9 @@
 (function () {
   if (window.__tigexingJumpInstalled) return;
   window.__tigexingJumpInstalled = true;
+  // 常驻：只要装着本补丁，focus 就不切页面。"提个醒"设置页旧轮询也走同一个出口，
+  // 临时开只有在宿主脚本调的时候生效，会跟它打架，把人带去聊天页（10:39 实机）。
+  window.__tigexingSkipTab = true;
   var bootAt = Date.now();
   var lastTs = 0;
   var busy = false;
@@ -66,13 +69,13 @@
   function callFocus(p) {
     var nav = window.__hanaSessionNavigator;
     // 宿主原生 focus 成功后会顺手把页面切到「聊天页」（setCurrentTab("chat") / setChalkboardActivePage）。
-    // 人在 Code 页时那就是「刚跳回又马上跑去聊天页」。这个标记让补丁过的 focus 跳过切页，只切会话。
-    window.__tigexingSkipTab = true;
+    // 人在 Code 页时那就是「刚跳回又马上跑去聊天页」。补丁过的 focus 靠 window.__tigexingSkipTab 跳过切页，
+    // 那个开关在脚本启动时就常驻设好了（见文件开头），只切会话、不切页面。
     return Promise.resolve(nav.focus({
       sessionId: p.sessionId,
       sessionPath: p.sessionPath || undefined,
       agentId: p.agentId || undefined
-    }, function () { return true; })).finally(function () { window.__tigexingSkipTab = false; });
+    }, function () { return true; }));
   }
 
   // 抬窗口会让 Hana 自己的"窗口焦点上报"（pane lease reporter）把旧的 draft 绑定也报一次，
