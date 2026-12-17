@@ -29,7 +29,6 @@ import { getStyle, getStyleIds, getStyleGroups } from "../lib/style.js";
 import { buildNotificationCopy } from "../lib/notification-copy.js";
 import { validateExternalNotify, planExternalNotify } from "../lib/external-notify.js";
 import { CASUAL_MARKER } from "../lib/casual-notify.js";
-import { biaoqingbaoInstalled, resolveHanaHome } from "../lib/dialect-links.js";
 import { createRefineModelConfig } from "../lib/refine-model.js";
 import { UpdateChecker } from "../lib/update-checker/index.js";
 import { Feedback } from "../lib/feedback/index.js";

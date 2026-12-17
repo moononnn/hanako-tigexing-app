@@ -154,6 +154,20 @@ export async function apply(ctx) {
   dbg('应用版启动，dataDir=' + dataDir);
   dbg('HANA_HOME 推算为 ' + hanaHome);
 
+  // ── 方言风格联动 ──
+  // 装了独立的「说方言」应用，就挂上它的方言风格和「学我说话」；
+  // 没装就空注册，其他内置风格照常。赶在路由注册前挂好，设置页打开就能看到。
+  try {
+    const { setupExtraStyles } = await import('./lib/dialect-links.js');
+    const extra = await setupExtraStyles(hanaHome, {
+      resources: ctx.resources,
+      onWarn: (message) => dbg('方言联动：' + message)
+    });
+    dbg(extra ? `方言风格已挂载：${extra.styles.length} 套` : '未检测到「说方言」应用，方言风格不挂载');
+  } catch (error) {
+    dbg('方言风格挂载失败：' + (error?.message || error));
+  }
+
   // 宿主 sess_xxx 的记忆。事件里给的 sessionId 是会话文件名，按它问 session:get 必然 404；
   // 真正的 sess_xxx 只藏在成功回包里。记下来之后下一回合直接用它查，重启也还在。
   const sessionIdCache = createSessionIdCache(dataDir, { log: dbg });

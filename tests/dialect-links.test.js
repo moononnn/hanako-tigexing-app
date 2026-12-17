@@ -1,4 +1,4 @@
-// 提个醒 · 表情包方言联动测试（dialect-links）
+// 提个醒 · 说方言应用方言联动测试（dialect-links）
 // 覆盖：纯构造（九方言+学我说话）、检测函数、setup 集成（临时 Hana 目录）、
 //       注册顺序（正常向末尾）、instruction 联动 refine prompt、幂等注册
 
@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { buildExtraStyles, biaoqingbaoInstalled, readUserStyleTemplate, setupExtraStyles, resolveHanaHome } from "../lib/dialect-links.js";
+import { buildExtraStyles, extractDialectsFromSource, shuoFangyanInstalled, readUserStyleTemplate, setupExtraStyles, resolveHanaHome } from "../lib/dialect-links.js";
 import { getStyle, getStyleIds } from "../lib/style.js";
 import { buildRefineMessages, registerRefineInstruction } from "../lib/refine.js";
 
@@ -107,39 +107,58 @@ test("buildExtraStyles：学我说话有模板才出现，规则版标题默认�
   assert.ok(instructions.userstyle.includes(tpl), "指令带用户模板");
 });
 
-test("检测函数：目录/文件齐全才算装了插件", () => {
+test("extractDialectsFromSource：从说方言方言库源码里只取 DIALECTS 字面量", () => {
+  const src = [
+    "// 头部注释里的 { 不算",
+    "export const DIALECTS = {",
+    "  jia: { name: '甲话', tagline: '标点{里}的', personaAdvanced: \"他说\\\"走\\\"}\" },",
+    "  // 行内注释 } 不算",
+    "  yi: { name: '乙话', tagline: '/* 不是块注释 */' },",
+    "};",
+    "DIALECTS.userstyle = { name: '学我说话' };",
+    "export const OTHER = { x: 1 };",
+  ].join("\n");
+  const d = extractDialectsFromSource(src);
+  assert.deepEqual(Object.keys(d), ["jia", "yi"]);
+  assert.equal(d.jia.tagline, "标点{里}的");
+  assert.equal(d.yi.tagline, "/* 不是块注释 */");
+  assert.equal(extractDialectsFromSource("export const NOTHING = 1;"), null);
+  assert.equal(extractDialectsFromSource("export const DIALECTS = { broken"), null);
+});
+
+test("检测函数：安装目录与方言库文件齐全才算装了说方言", async () => {
   const home = tmpHanaHome();
-  assert.equal(biaoqingbaoInstalled(home), false);
-  fs.mkdirSync(path.join(home, "plugins", "biaoqingbao", "lib"), { recursive: true });
-  // 只有目录没有 dialect.js → 不算
-  assert.equal(biaoqingbaoInstalled(home), false);
-  fs.writeFileSync(path.join(home, "plugins", "biaoqingbao", "lib", "dialect.js"), "export const DIALECTS = {};");
-  assert.equal(biaoqingbaoInstalled(home), true);
+  assert.equal(await shuoFangyanInstalled(home), false);
+  fs.mkdirSync(path.join(home, "apps", "shuo-fangyan", "lib"), { recursive: true });
+  // 只有目录没有 dialect-data.js → 不算
+  assert.equal(await shuoFangyanInstalled(home), false);
+  fs.writeFileSync(path.join(home, "apps", "shuo-fangyan", "lib", "dialect-data.js"), "export const DIALECTS = {};");
+  assert.equal(await shuoFangyanInstalled(home), true);
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test("readUserStyleTemplate：current 非空才算有模板，损坏文件返回空串", () => {
+test("readUserStyleTemplate：current 非空才算有模板，损坏文件返回空串", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tigexing-tpl-"));
-  assert.equal(readUserStyleTemplate(dir), "", "无文件空串");
+  assert.equal(await readUserStyleTemplate(dir), "", "无文件空串");
   fs.writeFileSync(path.join(dir, "style-template.json"), "{ bad json", "utf-8");
-  assert.equal(readUserStyleTemplate(dir), "", "坏 JSON 空串");
+  assert.equal(await readUserStyleTemplate(dir), "", "坏 JSON 空串");
   fs.writeFileSync(path.join(dir, "style-template.json"), JSON.stringify({ current: "  " }), "utf-8");
-  assert.equal(readUserStyleTemplate(dir), "", "空白模板空串");
+  assert.equal(await readUserStyleTemplate(dir), "", "空白模板空串");
   fs.writeFileSync(path.join(dir, "style-template.json"), JSON.stringify({ current: "句尾爱带～" }), "utf-8");
-  assert.equal(readUserStyleTemplate(dir), "句尾爱带～");
+  assert.equal(await readUserStyleTemplate(dir), "句尾爱带～");
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("setupExtraStyles 集成：临时 Hana 目录含插件+模板 → 注册齐全且顺序正确", async () => {
+test("setupExtraStyles 集成：临时 Hana 目录含说方言应用+模板 → 注册齐全且顺序正确", async () => {
   const home = tmpHanaHome();
   const miniDialectJs = `
     export const DIALECTS = ${JSON.stringify(MINI_DIALECTS)};
   `;
-  fs.mkdirSync(path.join(home, "plugins", "biaoqingbao", "lib"), { recursive: true });
-  fs.writeFileSync(path.join(home, "plugins", "biaoqingbao", "lib", "dialect.js"), miniDialectJs, "utf-8");
-  fs.mkdirSync(path.join(home, "plugin-data", "biaoqingbao"), { recursive: true });
+  fs.mkdirSync(path.join(home, "apps", "shuo-fangyan", "lib"), { recursive: true });
+  fs.writeFileSync(path.join(home, "apps", "shuo-fangyan", "lib", "dialect-data.js"), miniDialectJs, "utf-8");
+  fs.mkdirSync(path.join(home, "app-data", "shuo-fangyan"), { recursive: true });
   fs.writeFileSync(
-    path.join(home, "plugin-data", "biaoqingbao", "style-template.json"),
+    path.join(home, "app-data", "shuo-fangyan", "style-template.json"),
     JSON.stringify({ current: "爱用波浪号，句尾带～" }),
     "utf-8"
   );
@@ -168,11 +187,55 @@ test("setupExtraStyles 集成：临时 Hana 目录含插件+模板 → 注册齐
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test("setupExtraStyles：没装插件 → null，且不污染风格列表", async () => {
+test("setupExtraStyles：没装说方言应用 → null，且不污染风格列表", async () => {
   const home = tmpHanaHome();
   const before = getStyleIds();
   const extra = await setupExtraStyles(home);
   assert.equal(extra, null);
-  assert.deepEqual(getStyleIds(), before, "无插件时列表不变");
+  assert.deepEqual(getStyleIds(), before, "没装应用时列表不变");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("setupExtraStyles：走宿主 ResourceIO 也能读到方言库与模板（沙箱路径）", async () => {
+  const home = tmpHanaHome();
+  const dialectFile = path.join(home, "apps", "shuo-fangyan", "lib", "dialect-data.js");
+  const tplFile = path.join(home, "app-data", "shuo-fangyan", "style-template.json");
+  fs.mkdirSync(path.dirname(dialectFile), { recursive: true });
+  fs.writeFileSync(dialectFile, `export const DIALECTS = ${JSON.stringify({ sichuan: MINI_DIALECTS.sichuan })};`, "utf-8");
+  fs.mkdirSync(path.dirname(tplFile), { recursive: true });
+  fs.writeFileSync(tplFile, JSON.stringify({ current: "句尾爱带噻" }), "utf-8");
+  const reads = [];
+  const resources = {
+    async stat({ path: p }) { return { exists: fs.existsSync(p), isDirectory: fs.existsSync(p) && fs.statSync(p).isDirectory() }; },
+    async read({ path: p }) { reads.push(p); return { content: fs.readFileSync(p, "utf-8") }; },
+  };
+  const extra = await setupExtraStyles(home, { resources });
+  assert.ok(extra, "走 ResourceIO 也能挂上");
+  assert.deepEqual(extra.styles.map((s) => s.id), ["dh_sichuan", "userstyle"]);
+  assert.ok(reads.includes(dialectFile), "方言库经 ResourceIO 读");
+  assert.ok(reads.includes(tplFile), "模板经 ResourceIO 读");
+  assert.ok(extra.instructions.dh_sichuan.includes("四川人"), "方言精修文案读到了");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+// 旧表情包插件的路径不再被当成来源：只认 apps/shuo-fangyan 与 app-data/shuo-fangyan。
+test("setupExtraStyles：旧表情包插件目录不再被联动", async () => {
+  const home = tmpHanaHome();
+  const before = getStyleIds();
+  fs.mkdirSync(path.join(home, "plugins", "biaoqingbao", "lib"), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, "plugins", "biaoqingbao", "lib", "dialect.js"),
+    `export const DIALECTS = ${JSON.stringify(MINI_DIALECTS)};`,
+    "utf-8"
+  );
+  fs.mkdirSync(path.join(home, "plugin-data", "biaoqingbao"), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, "plugin-data", "biaoqingbao", "style-template.json"),
+    JSON.stringify({ current: "旧的模板" }),
+    "utf-8"
+  );
+  const extra = await setupExtraStyles(home);
+  assert.equal(extra, null);
+  assert.deepEqual(getStyleIds(), before, "只有旧插件时不挂载方言风格");
   fs.rmSync(home, { recursive: true, force: true });
 });
