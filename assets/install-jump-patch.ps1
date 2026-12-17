@@ -17,11 +17,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $MAGIC = 'TXSPATCH:'
 
-$NAV_FROM = 'gs(window,vs())'
-$NAV_TO = '(window.__hanaSessionNavigator=vs(),gs(window,window.__hanaSessionNavigator))'
-$TAB_FROM = 'return i.uiSurfaceMode==="infinity"?i.setChalkboardActivePage(vi):i.setCurrentTab("chat"),{...a,agentId:r.agentId}'
-$TAB_TO = 'return(window.__tigexingSkipTab?0:(i.uiSurfaceMode==="infinity"?i.setChalkboardActivePage(vi):i.setCurrentTab("chat"))),{...a,agentId:r.agentId}'
+# Marks we look for to tell whether a file is already patched.
+$NAV_MARK = 'window.__hanaSessionNavigator'
+$TAB_MARK = 'window.__tigexingSkipTab'
 $TAG = '<script src="modules/tigexing-jump.js"></script>'
+
+# Exact 1.6.60-beta literals kept as a fallback for older renderers whose
+# import graph does not expose the MediaPlaybackControls chunk.
+$NAV_LEGACY_FROM = 'gs(window,vs())'
 
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
@@ -44,6 +47,95 @@ function Backup-Once([string]$file) {
     }
 }
 
+# The renderer bundle renames minified locals between Hana builds, but the
+# navigator registration always looks like: <g>(window, <d>()) where <g> and
+# <d> are import aliases from the MediaPlaybackControls chunk (g = register,
+# d = create navigator). Resolve aliases from the main chunk's import list so
+# the match does not depend on the minified names themselves.
+function Find-NavMatch([string]$t) {
+    $aliases = New-Object System.Collections.Generic.List[string]
+    $imp = [regex]::Matches($t, 'import\{([^}]*)\}from"\./MediaPlaybackControls-[^"]+\.js"')
+    if ($imp.Count -eq 1) {
+        foreach ($part in ($imp[0].Groups[1].Value -split ',')) {
+            $p = $part.Trim()
+            if (-not $p) { continue }
+            $bits = $p -split '\s+as\s+'
+            $al = $p
+            if ($bits.Count -eq 2) { $al = $bits[1].Trim() }
+            if ($al -and -not $aliases.Contains($al)) { [void]$aliases.Add($al) }
+        }
+    }
+    $found = $null
+    foreach ($g in $aliases) {
+        foreach ($d in $aliases) {
+            if ($g -eq $d) { continue }
+            $rx = [regex]::new('(?<![\w$])' + [regex]::Escape($g) + '\(window,\s*' + [regex]::Escape($d) + '\(\)\)')
+            foreach ($m in $rx.Matches($t)) {
+                if ($found) { return @{ ambiguous = $true } }
+                $found = @{ g = $g; d = $d; value = $m.Value; index = $m.Index }
+            }
+        }
+    }
+    if ($found) { return $found }
+    if ($t.Contains($NAV_LEGACY_FROM)) {
+        $cnt = ([regex]::Matches($t, [regex]::Escape($NAV_LEGACY_FROM))).Count
+        if ($cnt -eq 1) { return @{ g = 'gs'; d = 'vs'; value = $NAV_LEGACY_FROM; index = $t.IndexOf($NAV_LEGACY_FROM) } }
+        return @{ ambiguous = $true }
+    }
+    return $null
+}
+
+# focus() ends with the page switch:
+#   return <s>.uiSurfaceMode==="infinity"?<s>.setChalkboardActivePage(<x>):<s>.setCurrentTab("chat"),{...<v>,agentId:<v>.agentId}
+# State variable and painted argument change their minified names per build.
+function Find-TabMatch([string]$t) {
+    $rx = [regex]::new('return ([A-Za-z_$][A-Za-z0-9_$]*)\.uiSurfaceMode==="infinity"\?\1\.setChalkboardActivePage\([^()]*\):\1\.setCurrentTab\("chat"\),\{\.\.\.')
+    $ms = $rx.Matches($t)
+    if ($ms.Count -eq 1) { return @{ value = $ms[0].Value } }
+    if ($ms.Count -gt 1) { return @{ ambiguous = $true } }
+    return $null
+}
+
+function Get-NavState([string]$dir) {
+    $res = [pscustomobject]@{ patched = $false; file = $null; match = $null; ambiguous = $false }
+    $assets = Join-Path $dir 'assets'
+    if (-not (Test-Path -LiteralPath $assets)) { return $res }
+    $files = @(Get-ChildItem -LiteralPath $assets -Filter '*.js' -File -ErrorAction SilentlyContinue)
+    foreach ($f in $files) {
+        $t = Read-Text $f.FullName
+        if ($t.Contains($NAV_MARK)) { $res.patched = $true; $res.file = $f.FullName; return $res }
+        if (-not $res.file) {
+            $m = Find-NavMatch $t
+            if ($m) {
+                if ($m.ambiguous) { $res.ambiguous = $true; return $res }
+                $res.file = $f.FullName
+                $res.match = $m
+            }
+        }
+    }
+    return $res
+}
+
+function Get-TabState([string]$dir) {
+    $res = [pscustomobject]@{ patched = $false; file = $null; match = $null; ambiguous = $false }
+    $assets = Join-Path $dir 'assets'
+    if (-not (Test-Path -LiteralPath $assets)) { return $res }
+    $files = @(Get-ChildItem -LiteralPath $assets -Filter '*.js' -File -ErrorAction SilentlyContinue)
+    foreach ($f in $files) {
+        $t = Read-Text $f.FullName
+        if ($t.Contains($TAB_MARK)) { $res.patched = $true; $res.file = $f.FullName; return $res }
+        if (-not $res.file) {
+            $m = Find-TabMatch $t
+            if ($m) {
+                if ($m.ambiguous) { $res.ambiguous = $true; return $res }
+                $res.file = $f.FullName
+                $res.match = $m
+            }
+        }
+    }
+    return $res
+}
+
 function Find-RendererDir([string]$homeDir) {
     $root = Join-Path $homeDir 'artifacts\renderer'
     if (-not (Test-Path -LiteralPath $root)) { return $null }
@@ -57,23 +149,13 @@ function Find-RendererDir([string]$homeDir) {
 }
 
 function Reflect([string]$dir) {
-    $assets = Join-Path $dir 'assets'
-    $navFile = $null; $tabFile = $null
-    $navOk = $false; $tabOk = $false
-    if (Test-Path -LiteralPath $assets) {
-        foreach ($f in @(Get-ChildItem -LiteralPath $assets -Filter '*.js' -File -ErrorAction SilentlyContinue)) {
-            $t = Read-Text $f.FullName
-            if ($t.Contains($NAV_TO)) { $navOk = $true; if (-not $navFile) { $navFile = $f.FullName } }
-            elseif ($t.Contains($NAV_FROM)) { if (-not $navFile) { $navFile = $f.FullName } }
-            if ($t.Contains($TAB_TO)) { $tabOk = $true; if (-not $tabFile) { $tabFile = $f.FullName } }
-            elseif ($t.Contains($TAB_FROM)) { if (-not $tabFile) { $tabFile = $f.FullName } }
-        }
-    }
+    $nav = Get-NavState $dir
+    $tab = Get-TabState $dir
     $htmlFile = Join-Path $dir 'index.html'
     $htmlOk = $false
     if (Test-Path -LiteralPath $htmlFile) { $htmlOk = (Read-Text $htmlFile).Contains($TAG) }
     $moduleOk = Test-Path -LiteralPath (Join-Path $dir 'modules\tigexing-jump.js')
-    $installed = ($navOk -and $tabOk -and $htmlOk -and $moduleOk)
+    $installed = ($nav.patched -and $tab.patched -and $htmlOk -and $moduleOk)
     $name = Split-Path $dir -Leaf
     $parts = $name.Split('-')
     $version = $name
@@ -83,15 +165,17 @@ function Reflect([string]$dir) {
         dir = $dir
         version = $version
         parts = [pscustomobject]@{
-            navigator = $navOk
-            skipTab = $tabOk
+            navigator = $nav.patched
+            skipTab = $tab.patched
             index = $htmlOk
             module = $moduleOk
         }
         files = [pscustomobject]@{
-            navigator = $navFile
-            skipTab = $tabFile
+            navigator = $nav.file
+            skipTab = $tab.file
         }
+        navState = $nav
+        tabState = $tab
     }
 }
 
@@ -110,26 +194,42 @@ try {
 
     if ($Action -eq 'install') {
         $r = Reflect $dir
-        if (-not $r.files.navigator) { Emit @{ ok = $false; error = 'navigator hook target not found (Hana build changed?)'; dir = $dir }; exit 0 }
-        if (-not $r.files.skipTab) { Emit @{ ok = $false; error = 'skip-tab hook target not found (Hana build changed?)'; dir = $dir }; exit 0 }
+        $nav = $r.navState
+        $tab = $r.tabState
+        if ($nav.ambiguous) { Emit @{ ok = $false; error = 'navigator hook target ambiguous (multiple candidates)'; dir = $dir }; exit 0 }
+        if (-not $nav.file) { Emit @{ ok = $false; error = 'navigator hook target not found (Hana build changed?)'; dir = $dir }; exit 0 }
+        if ($tab.ambiguous) { Emit @{ ok = $false; error = 'skip-tab hook target ambiguous (multiple candidates)'; dir = $dir }; exit 0 }
+        if (-not $tab.file) { Emit @{ ok = $false; error = 'skip-tab hook target not found (Hana build changed?)'; dir = $dir }; exit 0 }
 
-        # 1) navigator exposure
-        if (-not $r.parts.navigator) {
-            $p = $r.files.navigator
+        # 1) navigator exposure: <g>(window, <d>()) -> attach the navigator on window too
+        if (-not $nav.patched) {
+            $p = $nav.file
             $t = Read-Text $p
-            $cnt = ([regex]::Matches($t, [regex]::Escape($NAV_FROM))).Count
-            if ($cnt -ne 1) { Emit @{ ok = $false; error = ('navigator needle count is ' + $cnt); file = $p }; exit 0 }
+            $v = $nav.match.value
+            $g = $nav.match.g
+            $d = $nav.match.d
+            $cnt = ([regex]::Matches($t, [regex]::Escape($v))).Count
+            if ($cnt -ne 1) { Emit @{ ok = $false; error = ('navigator hook target count is ' + $cnt); file = $p }; exit 0 }
             Backup-Once $p
-            Write-Text $p ($t.Replace($NAV_FROM, $NAV_TO))
+            $newVal = '(window.__hanaSessionNavigator=' + $d + '(),' + $g + '(window,window.__hanaSessionNavigator))'
+            Write-Text $p ($t.Replace($v, $newVal))
         }
         # 2) skip-tab switch around the focus page switch
-        if (-not $r.parts.skipTab) {
-            $p = $r.files.skipTab
+        if (-not $tab.patched) {
+            $p = $tab.file
             $t = Read-Text $p
-            $cnt = ([regex]::Matches($t, [regex]::Escape($TAB_FROM))).Count
-            if ($cnt -ne 1) { Emit @{ ok = $false; error = ('skipTab needle count is ' + $cnt); file = $p }; exit 0 }
+            $v = $tab.match.value
+            $prefix = 'return '
+            $suffix = ',{...'
+            if ((-not $v.StartsWith($prefix)) -or (-not $v.EndsWith($suffix))) {
+                Emit @{ ok = $false; error = 'skip-tab hook shape unexpected'; file = $p }; exit 0
+            }
+            $expr = $v.Substring($prefix.Length, $v.Length - $prefix.Length - $suffix.Length)
+            $cnt = ([regex]::Matches($t, [regex]::Escape($v))).Count
+            if ($cnt -ne 1) { Emit @{ ok = $false; error = ('skip-tab hook target count is ' + $cnt); file = $p }; exit 0 }
             Backup-Once $p
-            Write-Text $p ($t.Replace($TAB_FROM, $TAB_TO))
+            $newVal = 'return(window.__tigexingSkipTab?0:(' + $expr + ')),{...'
+            Write-Text $p ($t.Replace($v, $newVal))
         }
         # 3) index.html script tag
         if (-not $r.parts.index) {
@@ -154,7 +254,9 @@ try {
 
     if ($Action -eq 'uninstall') {
         $r = Reflect $dir
-        $targets = @($r.files.navigator, $r.files.skipTab, (Join-Path $dir 'index.html')) | Where-Object { $_ }
+        $nav = $r.navState
+        $tab = $r.tabState
+        $targets = @($nav.file, $tab.file, (Join-Path $dir 'index.html')) | Where-Object { $_ }
         foreach ($p in $targets) {
             $bak = $p + '.bak-tigexing'
             if (Test-Path -LiteralPath $bak) {
@@ -164,10 +266,23 @@ try {
                 if ($p.EndsWith('.html')) {
                     if ($t.Contains(('    ' + $TAG + "`n"))) { $t = $t.Replace(('    ' + $TAG + "`n"), '') }
                     if ($t.Contains($TAG)) { $t = $t.Replace($TAG, '') }
-                } else {
-                    $t = $t.Replace($NAV_TO, $NAV_FROM).Replace($TAB_TO, $TAB_FROM)
+                    Write-Text $p $t
+                } elseif ($p -eq $nav.file -and $nav.patched) {
+                    $t2 = [regex]::Replace($t, '\(window\.__hanaSessionNavigator=([A-Za-z_$][A-Za-z0-9_$]*)\(\),([A-Za-z_$][A-Za-z0-9_$]*)\(window,window\.__hanaSessionNavigator\)\)', '$2(window,$1())')
+                    if ($t2 -ne $t) { Write-Text $p $t2 }
+                } elseif ($p -eq $tab.file -and $tab.patched) {
+                    $prefix = 'return(window.__tigexingSkipTab?0:('
+                    $suffix = ')),{...'
+                    $i = $t.IndexOf($prefix)
+                    if ($i -ge 0) {
+                        $j = $t.IndexOf($suffix, $i + $prefix.Length)
+                        if ($j -ge 0) {
+                            $expr = $t.Substring($i + $prefix.Length, $j - ($i + $prefix.Length))
+                            $t2 = $t.Substring(0, $i) + 'return ' + $expr + ',{...' + $t.Substring($j + $suffix.Length)
+                            Write-Text $p $t2
+                        }
+                    }
                 }
-                Write-Text $p $t
             }
         }
         $mod = Join-Path $dir 'modules\tigexing-jump.js'
