@@ -38,7 +38,9 @@ if (-not $sid) {
 
 # 先把 Hana 窗口拉回前台：协议激活是静默拉起本脚本，Windows 不会自己把窗口提上来，
 # 光靠页面里的 sessions.focus 只切会话，人还是看不见。
-# 被最小化就先还原（SW_RESTORE），再抢前台。单靠 SetForegroundWindow 会被前台锁拦下
+# 只在窗口被最小化时才还原（SW_RESTORE），再抢前台；已经最大化/全屏的窗口直接提上来，
+# 不能再调一次 ShowWindow(SW_RESTORE)，那样会把全屏窗口打回普通窗口。
+# 单靠 SetForegroundWindow 会被前台锁拦下
 # （实测返回 False 也不报错，窗口纹丝不动），要先敲一下 Alt 键拿到输入权再设前台。
 function Show-HanaWindow {
     try {
@@ -67,11 +69,12 @@ using System;
 using System.Runtime.InteropServices;
 public class TigexingWin {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     public static void Activate(IntPtr hWnd) {
-        ShowWindow(hWnd, 9);
+        if (IsIconic(hWnd)) { ShowWindow(hWnd, 9); }
         keybd_event(0x12, 0, 0, UIntPtr.Zero);
         keybd_event(0x12, 0, 2, UIntPtr.Zero);
         SetForegroundWindow(hWnd);
