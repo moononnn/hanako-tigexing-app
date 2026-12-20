@@ -33,6 +33,7 @@ import { createRefineModelConfig } from "../lib/refine-model.js";
 import { UpdateChecker } from "../lib/update-checker/index.js";
 import { Feedback } from "../lib/feedback/index.js";
 import { runJumpPatch } from "../lib/jump-patch.js";
+import { parsePendingOpen } from "../lib/jump-target.js";
 // 副作用导入：让服务端能生成积木 UI 的 HTML；浏览器端会在页面脚本里再执行一份。
 import "../lib/update-checker/ui/update-checker.js";
 import "../lib/feedback/ui/feedback.js";
@@ -258,8 +259,9 @@ export default function (app, ctx) {
   // 页面「关于」卡片用：当前版本号（从安装目录的 manifest 读）
   app.get("/api/version", (c) => c.json({ ok: true, version: currentVersion }));
 
-  // 点通知跳会话：桥脚本（lib/open-bridge.ps1）被协议拉起后把会话号写进 runtime/。
-  // 页面轮询这里取，拿到的 ts 比上一次新就调 hana.sessions.focus 跳过去。
+  // 点通知跳回去：桥脚本（lib/open-bridge.ps1）被协议拉起后把目标写进 runtime/。
+  // 三个去处：会话（session）、闲聊页（casual）、自动化页（automation）。
+  // 宿主侧接收器和设置页都轮询这里取，拿到的 ts 比上一次新就跳过去。
   // 不删文件、不做 ack：多个页面同时在跑时各取各的，各自用 ts 去重。
   const pendingOpenFile = path.join(APP_ROOT, "runtime", "pending-open.json");
   // 临时诊断：前几次查询记一笔，确认页面轮询到底有没有跑起来。稳定后删掉。
@@ -270,21 +272,11 @@ export default function (app, ctx) {
       log?.info?.("[提个醒] pending-open 第 " + pendingOpenHits + " 次查询");
     }
     const raw = await readFileText(pendingOpenFile);
-    if (!raw) return c.json({ ok: true, sessionId: null, ts: 0 });
+    if (!raw) return c.json({ ok: true, kind: null, sessionId: null, ts: 0 });
     try {
-      const data = JSON.parse(raw);
-      const ts = Number(data?.ts) || 0;
-      const sessionId = typeof data?.sessionId === "string" ? data.sessionId.trim() : "";
-      // 宿主侧接收器直调导航器时要用：会话路径与伙伴 id。
-      const sessionPath = typeof data?.sessionPath === "string" ? data.sessionPath.trim() : "";
-      const agentId = typeof data?.agentId === "string" ? data.agentId.trim() : "";
-      // 超过 10 分钟的待办不再跳：关了页面很久以后再打开，不该突然蹦到一条旧会话。
-      if (!sessionId || !ts || Date.now() - ts > 10 * 60 * 1000) {
-        return c.json({ ok: true, sessionId: null, ts: 0 });
-      }
-      return c.json({ ok: true, sessionId, sessionPath, agentId, ts });
+      return c.json(parsePendingOpen(JSON.parse(raw)));
     } catch {
-      return c.json({ ok: true, sessionId: null, ts: 0 });
+      return c.json({ ok: true, kind: null, sessionId: null, ts: 0 });
     }
   });
 

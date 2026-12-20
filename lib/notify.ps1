@@ -195,8 +195,18 @@ $durationAttr = if ($dur -eq "long") { " duration='long'" } else { "" }
 # 点一下跳到哪条会话。带会话号就走协议激活，桥接脚本落个待办交给 Hana 自己的页面。
 # 没有会话号（试听、测试通知）就不带激活属性，点了仍是原来的行为。
 $sid = [Environment]::GetEnvironmentVariable("TXS_SESSION_ID", "Process")
-$activationAttr = ""
-if ($sid) {
+# 除会话外还有两个去处：闲聊页（casual/<伙伴>）和自动化页（automation/<任务>?a=<伙伴>）。
+# 三个去处都落在同一个 tigexing:// 协议上，由桥脚本解析后交给宿主侧接收器。
+$jkind = [Environment]::GetEnvironmentVariable("TXS_JUMP_KIND", "Process")
+$jagent = [Environment]::GetEnvironmentVariable("TXS_JUMP_AGENT", "Process")
+$jjob = [Environment]::GetEnvironmentVariable("TXS_JUMP_JOB", "Process")
+$launchUrl = ""
+if ($jkind -eq "casual" -and $jagent) {
+    $launchUrl = "tigexing://casual/" + [System.Uri]::EscapeDataString([string]$jagent)
+} elseif ($jkind -eq "automation") {
+    $launchUrl = "tigexing://automation/" + [System.Uri]::EscapeDataString([string]$jjob)
+    if ($jagent) { $launchUrl += "?a=" + [System.Uri]::EscapeDataString([string]$jagent) }
+} elseif ($sid) {
     $launchUrl = "tigexing://session/" + [System.Uri]::EscapeDataString([string]$sid)
     $sp = [Environment]::GetEnvironmentVariable("TXS_SESSION_PATH", "Process")
     $sa = [Environment]::GetEnvironmentVariable("TXS_AGENT_ID", "Process")
@@ -204,6 +214,9 @@ if ($sid) {
     if ($sp) { $qs += "p=" + [System.Uri]::EscapeDataString([string]$sp) }
     if ($sa) { $qs += "a=" + [System.Uri]::EscapeDataString([string]$sa) }
     if ($qs.Count -gt 0) { $launchUrl += "?" + ($qs -join "&") }
+}
+$activationAttr = ""
+if ($launchUrl) {
     $launchSafe = [System.Security.SecurityElement]::Escape($launchUrl)
     $activationAttr = " activationType='protocol' launch='$launchSafe'"
 }

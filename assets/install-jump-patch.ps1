@@ -20,6 +20,7 @@ $MAGIC = 'TXSPATCH:'
 # Marks we look for to tell whether a file is already patched.
 $NAV_MARK = 'window.__hanaSessionNavigator'
 $TAB_MARK = 'window.__tigexingSkipTab'
+$STORE_MARK = 'window.__hanaStore'
 $TAG = '<script src="modules/tigexing-jump.js"></script>'
 
 # Exact 1.6.60-beta literals kept as a fallback for older renderers whose
@@ -136,6 +137,53 @@ function Get-TabState([string]$dir) {
     return $res
 }
 
+# The host store (zustand) is not on window. The navigator factory looks like:
+#   function <f>(<x>=<store>,<y>=<focusFn>){ ... async focus(o,r){ ... <s>.uiSurfaceMode==="infinity" ... } }
+# Anchor on the focus() tab switch, walk back to that factory declaration, and inject
+# window.__hanaStore=<x>; right after its opening brace.
+function Find-StoreMatch([string]$t) {
+    $anchor = $t.IndexOf($TAB_MARK)
+    if ($anchor -lt 0) {
+        $tm = Find-TabMatch $t
+        if (-not $tm) { return $null }
+        if ($tm.ambiguous) { return @{ ambiguous = $true } }
+        $anchor = $t.IndexOf($tm.value)
+        if ($anchor -lt 0) { return $null }
+    }
+    $rx = [regex]::new('function ([A-Za-z_$][A-Za-z0-9_$]*)\(([A-Za-z_$][A-Za-z0-9_$]*)=([A-Za-z_$][A-Za-z0-9_$]*),([A-Za-z_$][A-Za-z0-9_$]*)=([A-Za-z_$][A-Za-z0-9_$]*)\)\{')
+    $best = $null
+    foreach ($m in $rx.Matches($t)) {
+        if ($m.Index -ge $anchor) { break }
+        $best = $m
+    }
+    if (-not $best) { return $null }
+    $seg = $t.Substring($best.Index, $anchor - $best.Index)
+    if (-not $seg.Contains('getState()')) { return $null }
+    if (-not $seg.Contains('.activeServerConnection')) { return $null }
+    if (-not $seg.Contains('async focus(')) { return $null }
+    return @{ value = $best.Value; param = $best.Groups[2].Value; index = $best.Index }
+}
+
+function Get-StoreState([string]$dir) {
+    $res = [pscustomobject]@{ patched = $false; file = $null; match = $null; ambiguous = $false }
+    $assets = Join-Path $dir 'assets'
+    if (-not (Test-Path -LiteralPath $assets)) { return $res }
+    $files = @(Get-ChildItem -LiteralPath $assets -Filter '*.js' -File -ErrorAction SilentlyContinue)
+    foreach ($f in $files) {
+        $t = Read-Text $f.FullName
+        if ($t.Contains($STORE_MARK)) { $res.patched = $true; $res.file = $f.FullName; return $res }
+        if (-not $res.file) {
+            $m = Find-StoreMatch $t
+            if ($m) {
+                if ($m.ambiguous) { $res.ambiguous = $true; return $res }
+                $res.file = $f.FullName
+                $res.match = $m
+            }
+        }
+    }
+    return $res
+}
+
 function Find-RendererDir([string]$homeDir) {
     $root = Join-Path $homeDir 'artifacts\renderer'
     if (-not (Test-Path -LiteralPath $root)) { return $null }
@@ -151,11 +199,12 @@ function Find-RendererDir([string]$homeDir) {
 function Reflect([string]$dir) {
     $nav = Get-NavState $dir
     $tab = Get-TabState $dir
+    $store = Get-StoreState $dir
     $htmlFile = Join-Path $dir 'index.html'
     $htmlOk = $false
     if (Test-Path -LiteralPath $htmlFile) { $htmlOk = (Read-Text $htmlFile).Contains($TAG) }
     $moduleOk = Test-Path -LiteralPath (Join-Path $dir 'modules\tigexing-jump.js')
-    $installed = ($nav.patched -and $tab.patched -and $htmlOk -and $moduleOk)
+    $installed = ($nav.patched -and $tab.patched -and $store.patched -and $htmlOk -and $moduleOk)
     $name = Split-Path $dir -Leaf
     $parts = $name.Split('-')
     $version = $name
@@ -167,15 +216,18 @@ function Reflect([string]$dir) {
         parts = [pscustomobject]@{
             navigator = $nav.patched
             skipTab = $tab.patched
+            store = $store.patched
             index = $htmlOk
             module = $moduleOk
         }
         files = [pscustomobject]@{
             navigator = $nav.file
             skipTab = $tab.file
+            store = $store.file
         }
         navState = $nav
         tabState = $tab
+        storeState = $store
     }
 }
 
@@ -196,10 +248,13 @@ try {
         $r = Reflect $dir
         $nav = $r.navState
         $tab = $r.tabState
+        $store = $r.storeState
         if ($nav.ambiguous) { Emit @{ ok = $false; error = 'navigator hook target ambiguous (multiple candidates)'; dir = $dir }; exit 0 }
         if (-not $nav.file) { Emit @{ ok = $false; error = 'navigator hook target not found (Hana build changed?)'; dir = $dir }; exit 0 }
         if ($tab.ambiguous) { Emit @{ ok = $false; error = 'skip-tab hook target ambiguous (multiple candidates)'; dir = $dir }; exit 0 }
         if (-not $tab.file) { Emit @{ ok = $false; error = 'skip-tab hook target not found (Hana build changed?)'; dir = $dir }; exit 0 }
+        if ($store.ambiguous) { Emit @{ ok = $false; error = 'store hook target ambiguous (multiple candidates)'; dir = $dir }; exit 0 }
+        if (-not $store.file) { Emit @{ ok = $false; error = 'store hook target not found (Hana build changed?)'; dir = $dir }; exit 0 }
 
         # 1) navigator exposure: <g>(window, <d>()) -> attach the navigator on window too
         if (-not $nav.patched) {
@@ -231,6 +286,18 @@ try {
             $newVal = 'return(window.__tigexingSkipTab?0:(' + $expr + ')),{...'
             Write-Text $p ($t.Replace($v, $newVal))
         }
+        # 2b) store exposure: expose the host store hook so the jump module can open
+        #     the casual page (page-casual:<agentId>) and the automation page.
+        if (-not $store.patched) {
+            $p = $store.file
+            $t = Read-Text $p
+            $v = $store.match.value
+            $param = $store.match.param
+            $cnt = ([regex]::Matches($t, [regex]::Escape($v))).Count
+            if ($cnt -ne 1) { Emit @{ ok = $false; error = ('store hook target count is ' + $cnt); file = $p }; exit 0 }
+            Backup-Once $p
+            Write-Text $p ($t.Replace($v, ($v + 'window.__hanaStore=' + $param + ';')))
+        }
         # 3) index.html script tag
         if (-not $r.parts.index) {
             $p = Join-Path $dir 'index.html'
@@ -256,7 +323,8 @@ try {
         $r = Reflect $dir
         $nav = $r.navState
         $tab = $r.tabState
-        $targets = @($nav.file, $tab.file, (Join-Path $dir 'index.html')) | Where-Object { $_ }
+        $store = $r.storeState
+        $targets = @($nav.file, $tab.file, $store.file, (Join-Path $dir 'index.html')) | Where-Object { $_ } | Select-Object -Unique
         foreach ($p in $targets) {
             $bak = $p + '.bak-tigexing'
             if (Test-Path -LiteralPath $bak) {
@@ -267,21 +335,27 @@ try {
                     if ($t.Contains(('    ' + $TAG + "`n"))) { $t = $t.Replace(('    ' + $TAG + "`n"), '') }
                     if ($t.Contains($TAG)) { $t = $t.Replace($TAG, '') }
                     Write-Text $p $t
-                } elseif ($p -eq $nav.file -and $nav.patched) {
-                    $t2 = [regex]::Replace($t, '\(window\.__hanaSessionNavigator=([A-Za-z_$][A-Za-z0-9_$]*)\(\),([A-Za-z_$][A-Za-z0-9_$]*)\(window,window\.__hanaSessionNavigator\)\)', '$2(window,$1())')
-                    if ($t2 -ne $t) { Write-Text $p $t2 }
-                } elseif ($p -eq $tab.file -and $tab.patched) {
-                    $prefix = 'return(window.__tigexingSkipTab?0:('
-                    $suffix = ')),{...'
-                    $i = $t.IndexOf($prefix)
-                    if ($i -ge 0) {
-                        $j = $t.IndexOf($suffix, $i + $prefix.Length)
-                        if ($j -ge 0) {
-                            $expr = $t.Substring($i + $prefix.Length, $j - ($i + $prefix.Length))
-                            $t2 = $t.Substring(0, $i) + 'return ' + $expr + ',{...' + $t.Substring($j + $suffix.Length)
-                            Write-Text $p $t2
+                } else {
+                    $t2 = $t
+                    if ($p -eq $nav.file -and $nav.patched) {
+                        $t2 = [regex]::Replace($t2, '\(window\.__hanaSessionNavigator=([A-Za-z_$][A-Za-z0-9_$]*)\(\),([A-Za-z_$][A-Za-z0-9_$]*)\(window,window\.__hanaSessionNavigator\)\)', '$2(window,$1())')
+                    }
+                    if ($p -eq $tab.file -and $tab.patched) {
+                        $prefix = 'return(window.__tigexingSkipTab?0:('
+                        $suffix = ')),{...'
+                        $i = $t2.IndexOf($prefix)
+                        if ($i -ge 0) {
+                            $j = $t2.IndexOf($suffix, $i + $prefix.Length)
+                            if ($j -ge 0) {
+                                $expr = $t2.Substring($i + $prefix.Length, $j - ($i + $prefix.Length))
+                                $t2 = $t2.Substring(0, $i) + 'return ' + $expr + ',{...' + $t2.Substring($j + $suffix.Length)
+                            }
                         }
                     }
+                    if ($p -eq $store.file -and $store.patched) {
+                        $t2 = [regex]::Replace($t2, 'window\.__hanaStore=[A-Za-z_$][A-Za-z0-9_$]*;', '')
+                    }
+                    if ($t2 -ne $t) { Write-Text $p $t2 }
                 }
             }
         }

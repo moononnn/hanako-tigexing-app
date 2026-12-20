@@ -61,11 +61,13 @@ test("activity_update：cron 解析为计划任务完成", () => {
       agentName: "小花",
       summary: "每日备份 执行成功",
       status: "done",
-      sessionFile: "cron_123.jsonl"
+      sessionFile: "cron_123.jsonl",
+      jobId: "job_abc"
     }
   };
   const r = parseActivityUpdate(ev);
   assert.equal(r.kind, "scheduled");
+  assert.equal(r.jobId, "job_abc");
   assert.equal(r.agentId, "hanako");
   assert.equal(r.agentName, "小花");
   assert.equal(r.label, "每日备份");
@@ -87,6 +89,7 @@ test("activity_update：heartbeat 解析为巡检", () => {
   const r = parseActivityUpdate(ev);
   assert.equal(r.kind, "patrol");
   assert.equal(r.status, "done");
+  assert.equal(r.jobId, "", "巡检没有定时任务 id");
 });
 
 test("activity_update：error 状态透传", () => {

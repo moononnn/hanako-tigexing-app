@@ -567,9 +567,9 @@ export async function apply(ctx) {
   const toastStatusFile = toastStatusFilePath(dataDir);
 
   // ── 弹窗：两条腿 ──
-  async function deliverNotification({ title, body, icon, sound, duration, style, sessionId, sessionPath, agentId }) {
+  async function deliverNotification({ title, body, icon, sound, duration, style, sessionId, sessionPath, agentId, jump }) {
     return deliverToast({
-      pluginDir: INSTALL_DIR, title, message: body, style, icon, sound, duration, sessionId, sessionPath, agentId, log,
+      pluginDir: INSTALL_DIR, title, message: body, style, icon, sound, duration, sessionId, sessionPath, agentId, jump, log,
       statusFile: toastStatusFile
     }, (input) => ctx.notifications.show(input), { ...deps.dependencies, debug: dbg });
   }
@@ -984,7 +984,9 @@ export async function apply(ctx) {
         icon: avatar || undefined,
         sound,
         duration: cfg.toastDuration,
-        style: 'icon'
+        style: 'icon',
+        // 点通知跳去自动化页并选中这条任务。巡检没有 jobId，没有可跳的页面，不挂跳转。
+        ...(activity.jobId ? { jump: { kind: 'automation', jobId: activity.jobId, agentId: activity.agentId } } : {})
       });
       dbg(`活动提醒提交结果 kind=${activity.kind} status=${activity.status} agent=${activity.agentId} via=${via} title=${title}`);
     } catch (error) {
@@ -1301,7 +1303,9 @@ export async function apply(ctx) {
       icon: avatar || undefined,
       sound,
       duration: cfg.toastDuration,
-      style: 'icon'
+      style: 'icon',
+      // 点通知跳回这个伙伴的闲聊页。
+      jump: { kind: 'casual', agentId }
     });
     if (via === 'failed') {
       dbg(`闲聊通知提交失败（两条腿都没成）agent=${agentId} mode=${mode} title=${title}`);

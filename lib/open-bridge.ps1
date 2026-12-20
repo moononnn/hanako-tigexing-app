@@ -10,16 +10,26 @@ param(
 
 $ErrorActionPreference = "SilentlyContinue"
 
-# URL 形如 tigexing://session/sess_xxx
+# URL 形如 tigexing://session/sess_xxx、tigexing://casual/<伙伴>、tigexing://automation/<任务>?a=<伙伴>
 # Windows 会把 "session/xxx" 规范化成 "session/xxx/"，尾部可能多一个斜杠或问号，都要容忍。
+$kind = ""
 $sid = ""
 $spath = ""
 $sagent = ""
+$sjob = ""
 if ($Target) {
     $decoded = $Target
     try { $decoded = [System.Uri]::UnescapeDataString($Target) } catch { }
     $m = [regex]::Match($decoded, 'session/([^/?#]+)', 'IgnoreCase')
-    if ($m.Success) { $sid = $m.Groups[1].Value.Trim() }
+    if ($m.Success) { $kind = "session"; $sid = $m.Groups[1].Value.Trim() }
+    if (-not $kind) {
+        $m = [regex]::Match($decoded, 'casual/([^/?#]+)', 'IgnoreCase')
+        if ($m.Success) { $kind = "casual"; $sagent = $m.Groups[1].Value.Trim() }
+    }
+    if (-not $kind) {
+        $m = [regex]::Match($decoded, 'automation/([^/?#]*)', 'IgnoreCase')
+        if ($m.Success) { $kind = "automation"; $sjob = $m.Groups[1].Value.Trim() }
+    }
     # 查询串在原始 $Target 上取（整体 Unescape 会把 %26 变成 &，把路径切坏）
     $qm = [regex]::Match($Target, '[?&]p=([^&]*)', 'IgnoreCase')
     if ($qm.Success) {
@@ -31,10 +41,12 @@ if ($Target) {
     }
 }
 
-if (-not $sid) {
-    # 没有会话号说明这条不是跳转用的（或者链接坏了），什么都不做。
+if (-not $kind) {
+    # 没有目标说明这条不是跳转用的（或者链接坏了），什么都不做。
     exit 0
 }
+if ($kind -eq "session" -and -not $sid) { exit 0 }
+if ($kind -eq "casual" -and -not $sagent) { exit 0 }
 
 # 先把 Hana 窗口拉回前台：协议激活是静默拉起本脚本，Windows 不会自己把窗口提上来，
 # 光靠页面里的 sessions.focus 只切会话，人还是看不见。
@@ -96,11 +108,13 @@ if (-not (Test-Path -LiteralPath $runtimeDir)) {
 }
 
 $out = Join-Path $runtimeDir "pending-open.json"
-# 会话号必带；路径与伙伴 id 有就带上（宿主侧接收器直调导航器要用，也用来兼容设置页旧的轮询）。
+# 目标必带；路径与伙伴 id、任务 id 有就带上（宿主侧接收器直调导航器 / store 要用）。
 $esc = { param($v) $v.Replace('\', '\\').Replace('"', '\"') }
-$json = '{"sessionId":"' + (& $esc $sid) + '"'
+$json = '{"kind":"' + $kind + '"'
+if ($sid) { $json += ',"sessionId":"' + (& $esc $sid) + '"' }
 if ($spath) { $json += ',"sessionPath":"' + (& $esc $spath) + '"' }
 if ($sagent) { $json += ',"agentId":"' + (& $esc $sagent) + '"' }
+if ($sjob) { $json += ',"jobId":"' + (& $esc $sjob) + '"' }
 $json += ',"ts":' + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + '}'
 # 不带 BOM 写，Node 那边 JSON.parse 才干净。
 $utf8 = New-Object System.Text.UTF8Encoding($false)

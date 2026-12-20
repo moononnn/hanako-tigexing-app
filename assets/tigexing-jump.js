@@ -1,5 +1,5 @@
 /*
- * 提个醒 · 通知跳会话的宿主侧接收器（本机补丁，不属于 Hana 官方）
+ * 提个醒 · 通知跳转的宿主侧接收器（本机补丁，不属于 Hana 官方）
  *
  * 为什么要有它：点通知 → tigexing:// 协议 → open-bridge.ps1 写 runtime/pending-open.json。
  * 原来靠「提个醒」设置页里的脚本轮询待办再调 hana.sessions.focus，可设置页一切走就被宿主卸载，
@@ -7,10 +7,19 @@
  * 本补丁把那句改成同时挂到 window.__hanaSessionNavigator（见 assets/main-cSDbXvdY.js），
  * 这里轮询「提个醒」的 /api/pending-open，拿到待办就调导航器切过去。
  *
+ * 三类去处：
+ *   session    查 window.__hanaSessionNavigator.focus（原有链路）
+ *   casual     闲聊页 page-casual:<agentId>，调宿主 store 的 activateChalkboardCasualPage
+ *   automation 自动化页 page-home:automation（带 jobId 时选中那条任务），调
+ *              activateChalkboardHomeManagerPage / setAutomationSelectedJobId
+ * 后两类要读宿主 store：store 没挂在 window 上，安装脚本会在导航器工厂里补一句
+ * window.__hanaStore=<store hook>（见 assets/install-jump-patch.ps1）。
+ *
  * 依赖（宿主补丁）：
  *   - assets/main-cSDbXvdY.js: gs(window,vs()) → (window.__hanaSessionNavigator=vs(),gs(window,window.__hanaSessionNavigator))
+ *   - assets/MediaPlaybackControls-*.js: 导航器工厂开头加 window.__hanaStore=<store>;
  *   - index.html: <script src="modules/tigexing-jump.js"></script>
- * 备份：同目录下 *.bak-tigexing-1.6.60-beta
+ * 备份：同目录下 *.bak-tigexing*
  */
 (function () {
   if (window.__tigexingJumpInstalled) return;
@@ -68,6 +77,7 @@
 
   function callFocus(p) {
     var nav = window.__hanaSessionNavigator;
+    if (!nav || typeof nav.focus !== 'function') return Promise.reject(new Error('no session navigator'));
     // 宿主原生 focus 成功后会顺手把页面切到「聊天页」（setCurrentTab("chat") / setChalkboardActivePage）。
     // 人在 Code 页时那就是「刚跳回又马上跑去聊天页」。补丁过的 focus 靠 window.__tigexingSkipTab 跳过切页，
     // 那个开关在脚本启动时就常驻设好了（见文件开头），只切会话、不切页面。
@@ -114,6 +124,61 @@
     }
   }
 
+  // ── 闲聊页 / 自动化页 ──
+  // 这两处不是「会话」，导航器管不到，只能读宿主 store 调它自己的页面动作。
+  function storeState() {
+    try {
+      var hook = window.__hanaStore;
+      if (hook && typeof hook.getState === 'function') return hook.getState();
+    } catch (e) { /* 读不到就当没有 */ }
+    return null;
+  }
+
+  function focusCasual(p) {
+    var st = storeState();
+    if (!st) { log('no-store', 'casual ' + (p.agentId || '')); return; }
+    try {
+      if (st.uiSurfaceMode === 'infinity') {
+        if (typeof st.activateChalkboardCasualPage !== 'function') { log('no-casual-api', ''); return; }
+        st.activateChalkboardCasualPage(p.agentId);
+      } else if (typeof st.setCasualPanelAgentId === 'function') {
+        // 经典界面的闲聊面板挂在 chat 页上
+        st.setCasualPanelAgentId(p.agentId);
+        if (typeof st.setCurrentTab === 'function') st.setCurrentTab('chat');
+      } else {
+        log('no-casual-api', '');
+        return;
+      }
+      log('casual-ok', p.agentId);
+    } catch (e) {
+      log('casual-failed', (e && (e.code || e.message)) || String(e));
+    }
+  }
+
+  function focusAutomation(p) {
+    var st = storeState();
+    if (!st) { log('no-store', 'automation ' + (p.jobId || '')); return; }
+    try {
+      // 自动化页按「助手」筛选任务；筛的是别人时这条任务会被筛掉，先把筛选切到任务的助手。
+      if (p.agentId && st.panelAgentId && st.panelAgentId !== p.agentId && typeof st.setPanelAgentId === 'function') {
+        st.setPanelAgentId(p.agentId);
+      }
+      if (p.jobId && typeof st.setAutomationSelectedJobId === 'function') st.setAutomationSelectedJobId(p.jobId);
+      if (typeof st.activateChalkboardHomeManagerPage !== 'function') { log('no-automation-api', ''); return; }
+      // toggleIfActive:false —— 已经停在自动化页时别把人切走（宿主默认是再点一下退出）
+      st.activateChalkboardHomeManagerPage('automation', { toggleIfActive: false });
+      log('automation-ok', String(p.jobId || '') + ' agent=' + String(p.agentId || ''));
+    } catch (e) {
+      log('automation-failed', (e && (e.code || e.message)) || String(e));
+    }
+  }
+
+  function dispatchPending(d, kind) {
+    if (kind === 'casual') { focusCasual(d); return; }
+    if (kind === 'automation') { focusAutomation(d); return; }
+    focusSession(d);
+  }
+
   function poll() {
     if (busy) return;
     busy = true;
@@ -127,11 +192,15 @@
         .then(function (d) {
           if (!pollOkLogged) { pollOkLogged = true; log('poll-ok', 'route reachable'); }
           var ts = Number(d && d.ts) || 0;
-          var sid = d && d.sessionId;
-          if (!sid || !ts || ts <= lastTs) return;
+          if (!ts || ts <= lastTs) return;
           if (lastTs === 0 && ts < bootAt - 30000) { lastTs = ts; return; }
+          var kind = String((d && d.kind) || '').toLowerCase();
+          if (!kind && d && d.sessionId) kind = 'session';
+          if (kind === 'session' && !(d && d.sessionId)) return;
+          if (kind === 'casual' && !(d && d.agentId)) return;
+          if (kind !== 'session' && kind !== 'casual' && kind !== 'automation') { log('unknown-kind', kind); return; }
           lastTs = ts;
-          focusSession(d);
+          dispatchPending(d, kind);
         });
     }).catch(function (e) {
       if (!poll._warned) { poll._warned = true; log('poll-failed', e && e.message || e); }
