@@ -8,7 +8,10 @@
  * 这里轮询「提个醒」的 /api/pending-open，拿到待办就调导航器切过去。
  *
  * 三类去处：
- *   session    查 window.__hanaSessionNavigator.focus（原有链路）
+ *   session    查 window.__hanaSessionNavigator.focus（原有链路），focus 后再把页面切到
+ *              这条会话所在的页：Code 会话切 page-code，其余 page-chat。宿主原生的 focus
+ *              总是切 page-chat，而且补丁把它的切页关掉了（skipTab），人停在闲聊页 / 自动化页时
+ *              光切会话他们看不见；只切到该去的那一页，人在 Code 页点 Code 通知就不会被拉走。
  *   casual     闲聊页 page-casual:<agentId>，调宿主 store 的 activateChalkboardCasualPage
  *   automation 自动化页 page-home:automation（带 jobId 时选中那条任务），调
  *              activateChalkboardHomeManagerPage / setAutomationSelectedJobId
@@ -101,7 +104,7 @@
           try { cur = nav.getActive(); } catch (e) { cur = null; }
           if (cur && cur.sessionId === p.sessionId) return;
           log('reassert', p.sessionId + ' was=' + (cur && cur.sessionId));
-          callFocus(p).then(function () { log('reassert-ok', p.sessionId); })
+          callFocus(p).then(function () { ensureSessionPage(p); log('reassert-ok', p.sessionId); })
             .catch(function (e) { log('reassert-failed', (e && (e.code || e.message)) || String(e)); });
         } catch (e) { /* 守卫失败不影响主流程 */ }
       }, ms);
@@ -115,12 +118,61 @@
     try {
       callFocus(p).then(function (r) {
         log('focus-ok', JSON.stringify(r || {}).slice(0, 200));
+        ensureSessionPage(p);
         guardFocus(p);
       }).catch(function (e) {
         log('focus-failed', (e && (e.code || e.message)) || String(e));
       });
     } catch (e) {
       log('focus-threw', e && e.message || String(e));
+    }
+  }
+
+  // ── 会话跳完把页面切到位 ──
+  // 宿主自己的 focus 只在 uiSurfaceMode 那行里 setChalkboardActivePage("page-chat")（被 skipTab 关掉了），
+  // 所以停在闲聊页 / 自动化页 / 其他页时点了通知只换会话、不换页，肉眼看着像没反应。
+  // 这里按宿主自己的判法找页面：先看 committedFocus 绑的是哪个 pane，再用 session 的 namespace 兜底。
+  function normPath(value) {
+    return String(value || '').replace(/\\/g, '/').toLowerCase();
+  }
+
+  function targetPageForSession(st, p) {
+    var cf = st && st.committedFocus;
+    var b = cf && cf.binding;
+    if (b && b.kind === 'session') {
+      var hit = (p.sessionId && b.sessionId === p.sessionId)
+        || (p.sessionPath && b.sessionPath && normPath(b.sessionPath) === normPath(p.sessionPath));
+      if (hit) {
+        if (cf.paneId === 'page:code') return 'page-code';
+        if (cf.paneId === 'page:chat') return 'page-chat';
+      }
+    }
+    var list = (st && st.sessions) || [];
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i];
+      if (!s) continue;
+      var same = (p.sessionId && s.sessionId === p.sessionId)
+        || (p.sessionPath && s.path && normPath(s.path) === normPath(p.sessionPath));
+      if (same && s.namespace === 'code') return 'page-code';
+    }
+    return 'page-chat';
+  }
+
+  function ensureSessionPage(p) {
+    var st = storeState();
+    if (!st || typeof st.setChalkboardActivePage !== 'function') return;
+    try {
+      var target = targetPageForSession(st, p);
+      if (st.chalkboardActivePageId !== target) {
+        // 那一页记得的上次会话也改成这条：切页时宿主会按它去恢复会话，不改就可能落到别条上。
+        if (p.sessionId && typeof st.hydratePageSessionMemory === 'function') {
+          st.hydratePageSessionMemory(target === 'page-code' ? 'code' : 'chat', p.sessionId);
+        }
+        st.setChalkboardActivePage(target);
+        log('page-switch', target + ' ' + String(p.sessionId || ''));
+      }
+    } catch (e) {
+      log('page-switch-failed', (e && (e.code || e.message)) || String(e));
     }
   }
 

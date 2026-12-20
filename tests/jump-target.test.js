@@ -88,6 +88,16 @@ test("三边协议串对得上：脚本拼 URL、桥脚本认 URL、跳转模块
   assert.match(jump, /window\.__hanaStore/);
 });
 
+test("会话跳转后要把页面切到位：Code 会话到 page-code，其余到 page-chat", () => {
+  const jump = read("assets", "tigexing-jump.js");
+  assert.match(jump, /focus-ok.*\n.*ensureSessionPage\(p\)/);
+  assert.match(jump, /ensureSessionPage\(p\); log\('reassert-ok'/);
+  assert.match(jump, /function targetPageForSession\(st, p\)/);
+  assert.match(jump, /cf\.paneId === 'page:code'\) return 'page-code'/);
+  assert.match(jump, /s\.namespace === 'code'\) return 'page-code'/);
+  assert.match(jump, /setChalkboardActivePage\(target\)/);
+});
+
 test("安装脚本负责把宿主 store 挂到 window 上（闲聊 / 自动化跳转要用）", () => {
   const install = read("assets", "install-jump-patch.ps1");
   assert.match(install, /\$STORE_MARK = 'window\.__hanaStore'/);
