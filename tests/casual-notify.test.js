@@ -16,6 +16,7 @@ import {
   casualEntryText,
   CasualTurnTracker,
   CasualUnreadTracker,
+  CasualEntryMemory,
   decideCasualNotify,
   HostNoticeMemory,
   CASUAL_MARKER,
@@ -62,6 +63,17 @@ test("casual_entry 解析出伙伴、气泡类型与正文", () => {
   assert.equal(parsed.actor, "agent");
   assert.equal(parsed.itemKind, "text");
   assert.equal(casualEntryText(parsed.item), "今天有空吗");
+  assert.equal(parsed.hasReactions, false, "普通消息不带 reactions");
+});
+
+test("带 reactions 的 casual_entry 认得出是贴表情重投", () => {
+  const ev = agentEntry();
+  ev.entry.reactions = [{ actor: "user", emoji: "🫂" }];
+  const parsed = parseCasualEntry(ev);
+  assert.equal(parsed.hasReactions, true);
+  const plain = agentEntry();
+  plain.entry.reactions = [];
+  assert.equal(parseCasualEntry(plain).hasReactions, false, "空数组不算");
 });
 
 test("不是 casual_entry 的事件返回 null", () => {
@@ -387,4 +399,21 @@ test("闲聊文案不挂会话标题前缀", async () => {
 
 test("闲聊标记在标题最前，一眼认出是闲聊来的", () => {
   assert.equal(CASUAL_MARKER, "〔闲聊〕");
+});
+
+// ── 表情回应重投 ──
+// 宿主收到 hana.chat.reaction 时会把被回应的那条消息 DTO 再投一遍 casual_entry（同一条 id）。
+
+test("CasualEntryMemory：看过的 id 认得出来，分馆记，满了丢最早的", () => {
+  const seen = new CasualEntryMemory({ max: 8 });
+  seen.remember("studio-1:hanako", "e1");
+  assert.equal(seen.seen("studio-1:hanako", "e1"), true);
+  assert.equal(seen.seen("studio-1:hanako", "e2"), false);
+  assert.equal(seen.seen("studio-1:agent_b", "e1"), false, "不同伙伴各认各的");
+  assert.equal(seen.seen("studio-1:hanako", ""), false);
+  for (let i = 0; i < 10; i += 1) seen.remember("studio-1:hanako", `x${i}`);
+  assert.equal(seen.seen("studio-1:hanako", "x9"), true);
+  assert.equal(seen.seen("studio-1:hanako", "e1"), false, "超过上限的旧 id 滑出去");
+  seen.forget("studio-1:hanako");
+  assert.equal(seen.seen("studio-1:hanako", "x9"), false);
 });

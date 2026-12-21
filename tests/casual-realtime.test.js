@@ -331,3 +331,78 @@ test("预览比她最后一次说话更新：那是伙伴新说的，该弹", as
     assert.match(String(casualToasts[0].body || ""), /在呢/, "内容要在");
   });
 });
+
+// 宿主收到表情回应（hana.chat.reaction）时，会把被回应的那条消息 DTO 再投一遍
+// casual_entry：同一条 entry id、原 occurredAt。
+
+test("表情回应把同一条再投一遍：不当新话，不多弹一条", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send(casualEntry("user", "在吗", { id: "u1" }));
+    await wait(30);
+    send(casualEntry("agent", "第一句", { id: "a1" }));
+    await wait(60);
+    // 同一条 a1 又来一遍（她给这条贴了个表情回应）
+    send(casualEntry("agent", "第一句", { id: "a1" }));
+    await wait(60);
+    send(casualEntry("agent", "第二句", { id: "a2" }));
+    const arrived = await waitFor(() => notified.some((n) => String(n.title || "").includes("闲聊")));
+    await wait(250);
+    const casualToasts = notified.filter((n) => String(n.title || "").includes("闲聊"));
+    assert.equal(arrived, true, "该弹的还是要弹");
+    assert.equal(casualToasts.length, 1, "同一条重投不该多弹一条");
+    assert.match(String(casualToasts[0].body || ""), /第一句/);
+    assert.match(String(casualToasts[0].body || ""), /第二句/, "同一轮的新句要并进同一条");
+  });
+});
+
+test("给旧消息贴表情（没见过的旧 entry）：带 reactions 的重投直接跳过", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send(casualEntry("user", "在吗", { id: "u1" }));
+    await wait(30);
+    // 一条启动后没见过 entry id 的消息被贴表情重投：带着刚贴上的 reactions
+    // （时刻给得不旧，只靠 reactions 认）
+    send(casualEntry("agent", "很早以前的一句", {
+      id: "a-old",
+      occurredAt: new Date(Date.now() - 30000).toISOString(),
+      reactions: [{ actor: "user", emoji: "🫂" }]
+    }));
+    await wait(500);
+    const casualToasts = notified.filter((n) => String(n.title || "").includes("闲聊"));
+    assert.equal(casualToasts.length, 0, "贴表情重投旧消息不该多弹提醒");
+  });
+});
+
+test("没见过的旧 entry（不带 reactions、时刻太旧）：也不弹", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send(casualEntry("user", "在吗", { id: "u1" }));
+    await wait(30);
+    send(casualEntry("agent", "很久以前的一句", {
+      id: "a-stale",
+      occurredAt: new Date(Date.now() - 5 * 60 * 1000).toISOString()
+    }));
+    await wait(500);
+    const casualToasts = notified.filter((n) => String(n.title || "").includes("闲聊"));
+    assert.equal(casualToasts.length, 0, "旧到三分钟以前的消息不当新话");
+  });
+});
+
+test("小花给她的话贴表情（重投她那一条）：不打断正在攒的一轮", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send(casualEntry("user", "在吗", { id: "u1" }));
+    await wait(30);
+    send(casualEntry("agent", "第一句", { id: "a1" }));
+    await wait(60);
+    // 小花给她的消息贴了个表情回应→宿主把 u1 再投一遍
+    send(casualEntry("user", "在吗", { id: "u1" }));
+    await wait(60);
+    send(casualEntry("agent", "第二句", { id: "a2" }));
+    const arrived = await waitFor(() => notified.some((n) => String(n.title || "").includes("闲聊")));
+    await wait(250);
+    const casualToasts = notified.filter((n) => String(n.title || "").includes("闲聊"));
+    assert.equal(arrived, true, "该弹的还是要弹");
+    assert.equal(casualToasts.length, 1, "重投她那一条不该把回复拆成两条提醒");
+    const body = String(casualToasts[0].body || "");
+    assert.match(body, /第一句/);
+    assert.match(body, /第二句/, "两句仍是同一轮，合在一条里");
+  });
+});

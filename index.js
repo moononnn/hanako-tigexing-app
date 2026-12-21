@@ -70,6 +70,8 @@ import {
   decideCasualNotify,
   HostNoticeMemory,
   CasualUnreadTracker,
+  CasualEntryMemory,
+  CASUAL_ENTRY_STALE_MS,
   CASUAL_MARKER,
   CASUAL_SETTLE_MS
 } from './lib/casual-notify.js';
@@ -1181,6 +1183,8 @@ export async function apply(ctx) {
   // 语音回复在宿主那边不投 casual_entry，只发 casual_unread。
   // 这里把它认出来，否则语音的发言就完全收不到。
   const casualUnread = new CasualUnreadTracker();
+  // 看过的 casual_entry id：宿主对「表情回应」会把被回应的那条消息 DTO 再投一遍。
+  const casualSeen = new CasualEntryMemory();
   // 一个伙伴一轮里的多条气泡先攒着，攒齐了再发一条提醒。
   const casualPending = new Map();
   // 闲聊这一轮的窗口：同时管「相邻气泡算不算同一轮」和「攒多久才发」。
@@ -1325,6 +1329,26 @@ export async function apply(ctx) {
   function handleCasualEntry(parsed, { fromFallback = false } = {}) {
     if (!parsed) return;
     const key = casualKey(parsed);
+    // 宿主对「表情回应」的处理是把被回应的那条消息 DTO 再投一遍（同一条 id、原 occurredAt）。
+    // 不认出来就会被当成新发言：给旧消息贴表情凭空多弹一条；小花给她贴表情会被当成她又说了
+    // 一句，把正在攒的一轮截断（同一句回复被拆成两条提醒）。看过的 id、再加上太旧的时刻，都按重投跳过。
+    if (!fromFallback) {
+      if (casualSeen.seen(key, parsed.entryId)) {
+        dbg(`闲聊气泡重复投递（同一 entry），跳过 agent=${parsed.agentId} entry=${parsed.entryId}`);
+        return;
+      }
+      if (parsed.entryId) casualSeen.remember(key, parsed.entryId);
+      // 带 reactions 的重投（贴表情把一条旧消息翻出来重发）：不是新话。
+      if (parsed.hasReactions) {
+        dbg(`闲聊气泡是贴表情的重投（带 reactions），跳过 agent=${parsed.agentId} entry=${parsed.entryId}`);
+        return;
+      }
+      const saidAt = Date.parse(parsed.occurredAt || '') || 0;
+      if (saidAt && Date.now() - saidAt > CASUAL_ENTRY_STALE_MS) {
+        dbg(`闲聊气泡时刻太旧（重投可能性），跳过 agent=${parsed.agentId} age=${Math.round((Date.now() - saidAt) / 1000)}s`);
+        return;
+      }
+    }
     if (parsed.actor === 'user') {
       // 她在闲聊里说了话：记一笔，下一条伙伴消息就是回她的话。
       casualTurns.noteUserMessage(key);
