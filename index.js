@@ -35,7 +35,8 @@ import {
   ActivityNotificationTracker,
   AgentNoticeWindow,
   buildActivityNotification,
-  resolveActivitySessionPath
+  resolveActivitySessionPath,
+  resolveActivityRunSessionPath
 } from './lib/activity-notify.js';
 import { isHanaFocused } from './lib/window-focus.js';
 import { getStyle, sessionPrefix } from './lib/style.js';
@@ -980,6 +981,18 @@ export async function apply(ctx) {
         }
       }
 
+      // 点通知跳回这一轮跑完的窗口（定时任务的会话在 sessions/，有宿主会话号）；
+      // 拿不到会话（启动前就失败、没生成 session）再退回自动化页选中这条任务。
+      const runSessionPath = resolveActivityRunSessionPath(agentsHome, activity.agentId, activity.kind, activity.sessionFile);
+      const runSessionId = activity.sessionId || (runSessionPath ? knownHostSessionId(runSessionPath) : '');
+      const jumpOptions = runSessionId
+        ? {
+            sessionId: runSessionId,
+            ...(runSessionPath ? { sessionPath: runSessionPath } : {}),
+            agentId: activity.agentId
+          }
+        : (activity.jobId ? { jump: { kind: 'automation', jobId: activity.jobId, agentId: activity.agentId } } : {});
+
       const via = await notify({
         title,
         body,
@@ -987,8 +1000,7 @@ export async function apply(ctx) {
         sound,
         duration: cfg.toastDuration,
         style: 'icon',
-        // 点通知跳去自动化页并选中这条任务。巡检没有 jobId，没有可跳的页面，不挂跳转。
-        ...(activity.jobId ? { jump: { kind: 'automation', jobId: activity.jobId, agentId: activity.agentId } } : {})
+        ...jumpOptions
       });
       dbg(`活动提醒提交结果 kind=${activity.kind} status=${activity.status} agent=${activity.agentId} via=${via} title=${title}`);
     } catch (error) {

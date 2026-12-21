@@ -62,6 +62,8 @@ test("activity_update：cron 解析为计划任务完成", () => {
       summary: "每日备份 执行成功",
       status: "done",
       sessionFile: "cron_123.jsonl",
+      sessionId: "sess_abc123",
+      namespace: "home",
       jobId: "job_abc"
     }
   };
@@ -73,6 +75,8 @@ test("activity_update：cron 解析为计划任务完成", () => {
   assert.equal(r.label, "每日备份");
   assert.equal(r.status, "done");
   assert.equal(r.sessionFile, "cron_123.jsonl");
+  assert.equal(r.sessionId, "sess_abc123");
+  assert.equal(r.namespace, "home");
 });
 
 test("activity_update：heartbeat 解析为巡检", () => {

@@ -8,7 +8,8 @@ import {
   AgentNoticeWindow,
   activityNotificationKeys,
   buildActivityNotification,
-  resolveActivitySessionPath
+  resolveActivitySessionPath,
+  resolveActivityRunSessionPath
 } from "../lib/activity-notify.js";
 import { parseActivityUpdate } from "../lib/event-parse.js";
 
@@ -58,6 +59,26 @@ test("巡检通知：heartbeat sessionFile 可以还原到伙伴活动目录", (
     resolveActivitySessionPath("C:/agentdata/x/.hanako/agents", activity.agentId, activity.sessionFile),
     "C:\\agentdata\\x\\.hanako\\agents\\hanako\\activity\\heartbeat_123.jsonl"
   );
+});
+
+test("定时任务跑完的会话：cron sessionFile 还原到伙伴 sessions 目录", () => {
+  assert.equal(
+    resolveActivityRunSessionPath("C:/agentdata/x/.hanako/agents", "hanako", "scheduled", "2026-12-21T01-20-00-145Z_01a2962f.jsonl"),
+    "C:\\agentdata\\x\\.hanako\\agents\\hanako\\sessions\\2026-12-21T01-20-00-145Z_01a2962f.jsonl"
+  );
+  assert.equal(
+    resolveActivityRunSessionPath("C:/agentdata/x/.hanako/agents", "hanako", "patrol", "2026-12-21T01-20-00-145Z.jsonl"),
+    "",
+    "巡检（heartbeat）不在 sessions 目录，不按会话跳"
+  );
+  assert.equal(resolveActivityRunSessionPath("C:/x/agents", "hanako", "scheduled", ""), "");
+});
+
+test("定时任务完成提醒：优先跳回那一轮跑完的会话，拿不到会话才退回自动化页", () => {
+  assert.match(ENTRY, /resolveActivityRunSessionPath\(agentsHome, activity\.agentId, activity\.kind, activity\.sessionFile\)/);
+  assert.match(ENTRY, /const runSessionId = activity\.sessionId \|\|/);
+  assert.match(ENTRY, /sessionId: runSessionId/);
+  assert.match(ENTRY, /activity\.jobId \? \{ jump: \{ kind: 'automation', jobId: activity\.jobId, agentId: activity\.agentId \} \} : \{\}/);
 });
 
 test("活动通知去重：notification 全路径能和 activity_update 文件名还原后的路径对上", () => {
