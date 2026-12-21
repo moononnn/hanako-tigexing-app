@@ -992,6 +992,7 @@ export async function apply(ctx) {
             agentId: activity.agentId
           }
         : (activity.jobId ? { jump: { kind: 'automation', jobId: activity.jobId, agentId: activity.agentId } } : {});
+      const jumpDesc = runSessionId ? ('session:' + runSessionId) : (activity.jobId ? 'automation' : 'none');
 
       const via = await notify({
         title,
@@ -1002,7 +1003,7 @@ export async function apply(ctx) {
         style: 'icon',
         ...jumpOptions
       });
-      dbg(`活动提醒提交结果 kind=${activity.kind} status=${activity.status} agent=${activity.agentId} via=${via} title=${title}`);
+      dbg(`活动提醒提交结果 kind=${activity.kind} status=${activity.status} agent=${activity.agentId} via=${via} jump=${jumpDesc} title=${title}`);
     } catch (error) {
       dbg(`活动提醒异常：${error?.stack || error?.message || error}`);
       log?.error?.('[提个醒] 活动提醒异常', { error: error?.message || error });
