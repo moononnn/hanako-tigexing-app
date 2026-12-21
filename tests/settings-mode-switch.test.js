@@ -69,6 +69,13 @@ test("闲聊屏的试听与保存都带 mode=casual", () => {
   assert.match(html, /mode: wantMode \}/);
 });
 
+test("闲聊窗口消息的提醒档位是一个开关：关=只提醒主动开口，开=每次都提醒", () => {
+  assert.match(html, /id="sw-casual-all"/);
+  assert.doesNotMatch(html, /id="seg-casual"/, "不再用三档分段控件");
+  assert.match(html, /sw\("sw-casual-all", cfg\.casualTrigger === "always"\)/);
+  assert.match(html, /casualTrigger: next \? "always" : "proactive"/);
+});
+
 test("设置页主区只是分屏，导航交给宿主的功能面板（nav.html）", () => {
   // 页面里不该再自己造一个侧边栏：导航在 manifest 的 functionPanel 里，挂在 Hana 左栏
   assert.doesNotMatch(html, /<aside class="sidenav">/);

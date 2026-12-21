@@ -770,11 +770,12 @@
 
     <div class="mode-block">
       <div class="mode-name">闲聊窗口消息</div>
-      <div class="hint" style="margin-bottom:8px">Hana 1.5.7 起的「闲聊」：伙伴在侧边栏闲聊窗口里说话。提个醒按下面的档位提醒；若 Hana 原版已经提醒过同一句，提个醒会跳过补弹，避免重复。</div>
-      <div class="seg" id="seg-casual">
-        <button class="seg-btn on" data-trigger="proactive">只提醒主动开口<span class="seg-desc">对方主动打招呼、主动提醒时弹；回你话不弹（推荐）</span></button>
-        <button class="seg-btn " data-trigger="always">每次都提醒<span class="seg-desc">对方在闲聊里说的每句话都弹，不管 Hana 在不在前台</span></button>
-        <button class="seg-btn " data-trigger="never">从不提醒<span class="seg-desc">闲聊不打扰</span></button>
+      <div class="btn-row" style="justify-content:space-between;margin-bottom:10px">
+        <div>
+          <div style="font-size:14px">回你话也提醒</div>
+          <div class="hint">关闭时只在伙伴主动开口时弹；打开后闲聊里每句话都弹，不管 Hana 在不在前台。</div>
+        </div>
+        <button type="button" class="switch" id="sw-casual-all" role="switch" aria-checked="false" aria-label="回你话也提醒"></button>
       </div>
     </div>
 
@@ -1871,7 +1872,6 @@ function boot() {
 
   var TRIGGER_FIELDS = {
     "seg-chat": "chatTrigger",
-    "seg-casual": "casualTrigger",
     "seg-scheduled": "scheduledTrigger",
     "seg-patrol": "patrolTrigger"
   };
@@ -1892,6 +1892,24 @@ function boot() {
         .then(function () { flashTip("已保存 ✓", "ok"); })
         .catch(function () { flashTip("保存失败，看 Hana 日志", "err"); });
     });
+  });
+
+  // ── 闲聊：回你话也提醒 ──
+  // 关（默认）：只提醒伙伴主动开口（proactive）；开：闲聊里每句话都提醒（always）。
+  function setCasualAlways(on) {
+    cfg.casualTrigger = on ? "always" : "proactive";
+    var sw = document.getElementById("sw-casual-all");
+    if (sw) {
+      sw.classList.toggle("on", !!on);
+      sw.setAttribute("aria-checked", String(!!on));
+    }
+  }
+  bind("sw-casual-all", "click", function () {
+    var next = cfg.casualTrigger !== "always";
+    setCasualAlways(next);
+    api("/api/config", { method: "POST", body: JSON.stringify({ casualTrigger: next ? "always" : "proactive" }) })
+      .then(function () { flashTip("已保存 ✓", "ok"); })
+      .catch(function () { flashTip("保存失败，看 Hana 日志", "err"); });
   });
 
   function setScheduledTakeover(on) {
@@ -2599,7 +2617,6 @@ function boot() {
         }
       }
       segOn("seg-chat", cfg.chatTrigger);
-      segOn("seg-casual", cfg.casualTrigger);
       segOn("seg-scheduled", cfg.scheduledTrigger);
       segOn("seg-patrol", cfg.patrolTrigger);
       segOn("seg-duration", cfg.toastDuration);
@@ -2612,6 +2629,7 @@ function boot() {
       }
       sw("sw-abnormal", cfg.abnormalEnabled);
       sw("sw-scheduled-takeover", cfg.scheduledTakeover);
+      sw("sw-casual-all", cfg.casualTrigger === "always");
       sw("sw-refine", cfg.refineEnabled);
       sw("sw-quiet", qh.enabled);
 
