@@ -124,5 +124,5 @@ test("跟随状态的虚边框真的挂得上去（.dd 是 beautify-select 包�
   assert.match(html, /\.dd\.dd-follow \.dd-trigger/);
   // 任务完成那栏同样要有虚边框标记，橙色系跟其他屏分开
   assert.match(html, /#snd-list\[data-mode="task"\] \.dd\.dd-follow \.dd-trigger/);
-  assert.match(html, /--task-accent:/);
+  assert.match(html, /--tx-task-accent:/);
 });

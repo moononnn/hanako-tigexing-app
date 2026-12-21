@@ -4,27 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>提个醒 · 导航</title>
+  <script src="./assets/theme-follow.js"></script>
   <style>
     :root {
       color-scheme: light;
+      /* 跟着 Hana 的主题走（ui/assets/theme-follow.js 把宿主主题变量挂进来）；拿不到时用原来的薄荷色 */
       --paper: var(--bg, #f5f8f3);
-      --surface: var(--card, #fffdf8);
+      --surface: var(--bg-card, #fffdf8);
       --ink: var(--text, #35493e);
       --muted: var(--text-muted, #718077);
-      --mint: rgba(93, 174, 142, .14);
-      --mint-deep: #4A9277;
-      --line: rgba(93, 122, 107, .16);
+      --mint: color-mix(in srgb, var(--accent, #5dae8e) 16%, transparent);
+      --mint-deep: var(--accent-hover, var(--accent, #4A9277));
+      --line: var(--border, rgba(93, 122, 107, .16));
       font-family: "霞鹜文楷", "LXGW WenKai", "Microsoft YaHei", "Noto Sans SC", sans-serif;
     }
     html[data-appearance="dark"] {
       color-scheme: dark;
       --paper: var(--bg, #202923);
-      --surface: var(--card, #2b362f);
+      --surface: var(--bg-card, #2b362f);
       --ink: var(--text, #ecf2eb);
       --muted: var(--text-muted, #b1bcb3);
-      --mint: rgba(120, 200, 168, .18);
-      --mint-deep: #a5d0b5;
-      --line: rgba(180, 210, 190, .16);
+      --mint: color-mix(in srgb, var(--accent, #78c8a8) 18%, transparent);
+      --mint-deep: var(--accent-hover, var(--accent, #a5d0b5));
+      --line: var(--border, rgba(180, 210, 190, .16));
     }
     * { box-sizing: border-box; }
     html, body { height: 100%; margin: 0; }
@@ -70,7 +72,7 @@
       background: var(--surface);
       color: var(--mint-deep);
       font-weight: 600;
-      box-shadow: 0 1px 3px rgba(66, 86, 65, .08);
+      box-shadow: 0 1px 3px var(--shadow, rgba(66, 86, 65, .08));
     }
     button[aria-current="page"] svg { opacity: .95; }
     .foot {
