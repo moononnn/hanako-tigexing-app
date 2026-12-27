@@ -327,6 +327,54 @@ test("没有暂存时不凭空补发", async () => {
   });
 });
 
+// 回归 2026-12-27 晚（〔Code〕知意功能验证与推送评估）：子代理结果 20:04 已投回窗口，
+// 宿主只发了 wait_task_settled，没补 session_background_task 的终态 upsert，
+// 后台任务计数挂住，这个窗口之后两轮完成提醒全被压住。
+const waitTaskSettled = (taskId) => ({ type: "wait_task_settled", waitId: "wait:test", taskId });
+
+test("回归 2026-12-27：wait_task_settled 也释放被压住的完成提醒", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send(backgroundTask("upsert", "subagent-1798372573098-t2k0dw"));
+    send(turnEnd("先把活干完了"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(notified.length, 0, "后台任务没收齐不该弹");
+
+    send(waitTaskSettled("subagent-1798372573098-t2k0dw"));
+    assert.equal(await waitFor(() => notified.length > 0), true, "等待组结算后应补发");
+    assert.equal(notified.length, 1, "只补一条");
+  });
+});
+
+test("wait_task_settled 只销点名的那一条，同组其他任务还拦着", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send(backgroundTask("upsert", "child-a"));
+    send(backgroundTask("upsert", "child-b"));
+    send(turnEnd("先报一版"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(notified.length, 0);
+
+    send(waitTaskSettled("child-a"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(notified.length, 0, "另一条没结束就不该放行");
+
+    send(waitTaskSettled("child-b"));
+    assert.equal(await waitFor(() => notified.length > 0), true, "全收齐了应补发");
+    assert.equal(notified.length, 1);
+  });
+});
+
+test("wait_task_settled 销没记过的任务不凭空放行", async () => {
+  await withHarness(async ({ send, notified }) => {
+    send(backgroundTask("upsert", "child-a"));
+    send(turnEnd("先报一版"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    send(waitTaskSettled("other-task"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(notified.length, 0, "没记过的任务结算不该动计数");
+  });
+});
+
 // 回归：合并窗口配 0 必须真的关掉合并。曾经入口写的是 `|| 30000`，0 被当假值兑回 30 秒，
 // 导致「0 = 不合并」这个配置根本不生效。
 test("合并窗口配 0 时不合并，两条回复各弹一张", async () => {

@@ -13,6 +13,7 @@ import {
   parseSessionUnhealthyWarning,
   parseActivityUpdate,
   parseSessionBackgroundTask,
+  parseWaitTaskSettled,
   sessionIdFromPath,
   agentIdFromSessionPath,
   extractAssistantText,
@@ -46,6 +47,30 @@ test("session_background_task：解析开始/结束及会话路径", () => {
   }, null), { action: "remove", taskId: "child-a", sessionId: "main", sessionPath: sp, status: "" });
   assert.equal(parseSessionBackgroundTask({ type: "session_background_task", action: "upsert" }, sp), null);
   assert.equal(parseSessionBackgroundTask({ type: "turn_end", action: "remove", taskId: "x" }, sp), null);
+});
+
+// ── wait_task_settled（等待组里单条任务已终态） ──
+
+test("wait_task_settled：按点名任务解析，会话键和 turn_end 一致", () => {
+  const sp = "C:/agentdata/x/.hanako/agents/hanako/sessions/main.jsonl";
+  assert.deepEqual(parseWaitTaskSettled({
+    type: "wait_task_settled",
+    waitId: "wait:1",
+    taskId: "subagent-1",
+    registration: { sessionId: "logical-main" }
+  }, sp), { sessionId: "main", sessionPath: sp, taskId: "subagent-1" });
+});
+
+test("wait_task_settled：回调没给路径时用等待登记里的，缺 taskId 不认", () => {
+  const sp = "C:/agentdata/x/.hanako/agents/hanako/sessions/main.jsonl";
+  assert.deepEqual(parseWaitTaskSettled({
+    type: "wait_task_settled",
+    taskId: "child-a",
+    registration: { sessionPath: sp }
+  }, null), { sessionId: "main", sessionPath: sp, taskId: "child-a" });
+  assert.equal(parseWaitTaskSettled({ type: "wait_task_settled", waitId: "wait:1" }, sp), null);
+  assert.equal(parseWaitTaskSettled({ type: "wait_finished", taskId: "child-a" }, sp), null);
+  assert.equal(parseWaitTaskSettled(null, sp), null);
 });
 
 // ── activity_update（计划任务/巡检完成） ──

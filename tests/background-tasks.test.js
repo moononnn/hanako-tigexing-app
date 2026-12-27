@@ -62,3 +62,11 @@ test("后台任务门：会话关闭时清账，不留给下一个同名会话",
   assert.equal(tracker.has("sess_main"), false);
   assert.equal(tracker.forget("sess_main"), false);
 });
+
+test("后台任务门：hasTask 只认本会话里真记过的那一条", () => {
+  const tracker = new BackgroundTaskTracker();
+  tracker.update(task("upsert", "child-a"));
+  assert.equal(tracker.hasTask("sess_main", "child-a"), true);
+  assert.equal(tracker.hasTask("sess_main", "child-b"), false);
+  assert.equal(tracker.hasTask("sess-other", "child-a"), false);
+});

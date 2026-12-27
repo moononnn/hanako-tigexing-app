@@ -25,6 +25,7 @@ import {
   parseAutoRetryEnd,
   parseActivityUpdate,
   parseSessionBackgroundTask,
+  parseWaitTaskSettled,
   sessionIdFromPath,
   shouldNotifyCompletedTurn,
   isUserInitiatedAbortReason
@@ -1522,6 +1523,28 @@ export async function apply(ctx) {
               scheduleDeferredFlush(pending, bg.sessionId);
             } else {
               dbg(`后台任务收齐，但暂存的完成提醒已过期，丢弃 session=${bg.sessionId}`);
+            }
+          }
+          return;
+        }
+
+        // wait_task_settled：等待组里点名的这条任务已到终态。宿主只在任务记录不再
+        // pending 时才发它，和 session_background_task 的终态/remove 是同一事实；
+        // 但某些完成路径只发这一条。2026-12-27 实机：子代理结果已投回窗口，终态 upsert
+        // 没来，后台任务计数挂住，这个窗口之后的完成提醒全被压住。
+        // 只销点名的那一条：同组其他任务还在跑时，计数不会清零。
+        if (et === 'wait_task_settled') {
+          const settled = parseWaitTaskSettled(event, sessionPath);
+          if (settled && backgroundTasks.hasTask(settled.sessionId, settled.taskId)) {
+            backgroundTasks.update({ action: 'remove', taskId: settled.taskId, sessionId: settled.sessionId });
+            dbg(`后台任务结束（等待组已结算） session=${settled.sessionId} task=${settled.taskId} remaining=${backgroundTasks.count(settled.sessionId)}`);
+            if (!backgroundTasks.has(settled.sessionId) && deferredTurns.has(settled.sessionId)) {
+              const pending = deferredTurns.take(settled.sessionId);
+              if (pending) {
+                scheduleDeferredFlush(pending, settled.sessionId);
+              } else {
+                dbg(`后台任务收齐，但暂存的完成提醒已过期，丢弃 session=${settled.sessionId}`);
+              }
             }
           }
           return;
